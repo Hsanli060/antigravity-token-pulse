@@ -437,6 +437,95 @@ async function runTests() {
     }
   });
 
+  await runCase('4b. Lightly consumed remaining_fraction (< 1, e.g. 0.996) clamps to 99% & sets consumed=true while exact 1 stays 100%', async () => {
+    const tmpHome = createTempDir('agy-tp-frac-');
+    const fakeCli = path.join(tmpHome, process.platform === 'win32' ? 'agy-switch.exe' : 'agy-switch');
+    fs.writeFileSync(fakeCli, 'dummy');
+    try {
+      const payload = {
+        schema_version: 1,
+        current_target: 'app',
+        accounts: [
+          {
+            id: 'acct_light_01',
+            email: 'light@example.com',
+            is_current: true,
+            quota: {
+              last_updated: 1763500100,
+              subscription_tier: 'Google AI Pro',
+              quota_groups: [
+                {
+                  display_name: 'Gemini Models',
+                  buckets: [
+                    { bucket_id: 'gemini-5h', window: '5h', remaining_fraction: 0.986641, remaining_fraction_known: true, reset_time: '2026-11-21T14:42:23Z' },
+                    { bucket_id: 'gemini-weekly', window: 'weekly', remaining_fraction: 0.99618316, remaining_fraction_known: true, reset_time: '2026-11-28T09:42:23Z' },
+                  ],
+                },
+                {
+                  display_name: 'Claude and GPT models',
+                  buckets: [
+                    { bucket_id: '3p-5h', window: '5h', remaining_fraction: 1, remaining_fraction_known: true, reset_time: '2026-11-21T14:56:45Z' },
+                    { bucket_id: '3p-weekly', window: 'weekly', remaining_fraction: 1, remaining_fraction_known: true, reset_time: '2026-11-28T09:56:45Z' },
+                  ],
+                },
+              ],
+            },
+          },
+          {
+            id: 'acct_free_starter',
+            email: 'starter@example.com',
+            is_current: false,
+            quota: {
+              last_updated: 1763500100,
+              subscription_tier: 'Antigravity Starter Quota',
+              quota_groups: [
+                {
+                  display_name: 'Gemini Models',
+                  buckets: [
+                    { bucket_id: 'gemini-weekly', window: 'weekly', remaining_fraction: 1, remaining_fraction_known: true, reset_time: '2026-11-28T09:56:45Z' },
+                  ],
+                },
+              ],
+            },
+          },
+          {
+            id: 'acct_free_plain',
+            email: 'freeplain@example.com',
+            is_current: false,
+            quota: {
+              last_updated: 1763500100,
+              subscription_tier: 'Antigravity',
+              quota_groups: [],
+            },
+          },
+        ],
+      };
+      const handlers = loadIpcBlockSandbox({
+        homeDir: tmpHome,
+        envOverrides: { ANTIGRAVITY_SWITCH_CLI: fakeCli },
+        execFileImpl: (file, args, opts, cb) => cb(null, JSON.stringify(payload), ''),
+      });
+      const res = await handlers.get('telemetry:accounts-list')(TRUSTED_EVENT);
+      assert.strictEqual(res.accounts.length, 3);
+      assert.strictEqual(res.accounts[0].plan, 'PRO');
+      assert.strictEqual(res.accounts[1].plan, 'FREE');
+      assert.strictEqual(res.accounts[2].plan, 'FREE');
+      const q = res.accounts[0].quota;
+      assert.strictEqual(q.weekly.pct, 99);
+      assert.strictEqual(q.weekly.consumed, true);
+      assert.strictEqual(q.fiveHour.pct, 99);
+      assert.strictEqual(q.fiveHour.consumed, true);
+      assert.strictEqual(q.secondaryWeekly.pct, 100);
+      assert.strictEqual(q.secondaryWeekly.consumed, false);
+      assert.strictEqual(q.groups[0].buckets[1].pct, 99);
+      assert.strictEqual(q.groups[0].buckets[1].consumed, true);
+      assert.strictEqual(q.groups[1].buckets[1].pct, 100);
+      assert.strictEqual(q.groups[1].buckets[1].consumed, false);
+    } finally {
+      removeDirSafe(tmpHome);
+    }
+  });
+
   await runCase('5. accounts-refresh calls refresh --json then list --json with single-flight dedup', async () => {
     const tmpHome = createTempDir('agy-tp-refresh-');
     const fakeCli = path.join(tmpHome, process.platform === 'win32' ? 'agy-switch.exe' : 'agy-switch');
@@ -592,7 +681,8 @@ async function runTests() {
     assert(combined.includes('agy-ta-pool-row'));
     assert(combined.includes('agy-ta-ring-arc'));
     assert(combined.includes('agy-ta-pool-only-tag'));
-    assert(combined.includes('data-target-width='));
+    assert(combined.includes('data-target-transform='));
+    assert(!combined.includes('backdrop-filter'));
     // Verify unified fixed panel geometry anchored to Daily view
     assert(combined.includes('width: min(860px, 94vw);'));
     assert(combined.includes('height: min(656px, 90vh);'));
@@ -616,18 +706,26 @@ async function runTests() {
       combined.slice(bStart, bEnd) + '\n' +
       combined.slice(qStart, qEnd)
     ).runInContext(helperCtx);
-    // Breakdown bar fast->slow animation helper check (0% -> target on first render, no replay when unchanged)
+    // Breakdown bar GPU-composited transform animation helper check (scaleX & translate3d, no replay when unchanged)
     const bdPrev = new Map();
     const bdNext = new Map();
     const firstBar = helperCtx.resolveBreakdownBarAnim('daily:source:2026-11-20', 64.5, bdPrev, bdNext);
-    assert.strictEqual(firstBar.initialStr, '0.00');
-    assert.strictEqual(firstBar.targetAttr, ' data-target-width="64.50%"');
+    assert.strictEqual(firstBar.widthStr, '64.50');
+    assert.strictEqual(firstBar.initialScaleStr, '0.0000');
+    assert.strictEqual(firstBar.scaleTargetAttr, ' data-target-transform="scaleX(1)"');
+    assert.strictEqual(firstBar.initSlideStr, 'translate3d(-100.00%,0,0)');
+    assert.strictEqual(firstBar.slideTargetAttr, ' data-target-transform="translate3d(-35.50%,0,0)"');
     const sameBar = helperCtx.resolveBreakdownBarAnim('daily:source:2026-11-20', 64.5, bdNext, new Map());
-    assert.strictEqual(sameBar.initialStr, '64.50');
-    assert.strictEqual(sameBar.targetAttr, '');
+    assert.strictEqual(sameBar.widthStr, '64.50');
+    assert.strictEqual(sameBar.initialScaleStr, '1.0000');
+    assert.strictEqual(sameBar.scaleTargetAttr, '');
+    assert.strictEqual(sameBar.slideTargetAttr, '');
     const movedBar = helperCtx.resolveBreakdownBarAnim('daily:source:2026-11-20', 80.0, bdNext, new Map());
-    assert.strictEqual(movedBar.initialStr, '64.50');
-    assert.strictEqual(movedBar.targetAttr, ' data-target-width="80.00%"');
+    assert.strictEqual(movedBar.widthStr, '80.00');
+    assert.strictEqual(movedBar.initialScaleStr, '0.8063');
+    assert.strictEqual(movedBar.scaleTargetAttr, ' data-target-transform="scaleX(1)"');
+    assert.strictEqual(movedBar.initSlideStr, 'translate3d(-35.50%,0,0)');
+    assert.strictEqual(movedBar.slideTargetAttr, ' data-target-transform="translate3d(-20.00%,0,0)"');
     // XSS escaping check
     const html = helperCtx.renderQuotaBarHtml('<img src=x onerror=1>', { pct: 65, resetTime: new Date(Date.now() + 7500000).toISOString() });
     assert(html.includes('&lt;img src=x onerror=1&gt;'));
@@ -635,31 +733,46 @@ async function runTests() {
     assert(html.includes('65%'));
     // Dual-window pool renders left long-window (weekly) bar + right animated short-window (5h) SVG ring with XX% inside & 3-o'clock short reset
     const futureShort = new Date(Date.now() + 17400000).toISOString();
-    const futureWeek = new Date(Date.now() + 4 * 86400000).toISOString();
+    const futureWeek = new Date(Date.now() + 4 * 86400000 + 120000).toISOString();
+    const freshWeek = new Date(Date.now() + 7 * 86400000 - 15000).toISOString();
+    assert.strictEqual(helperCtx.formatResetCountdownCompact(freshWeek), '6d23h');
     const dualHtml = helperCtx.renderPoolRowHtml('acct1', {
       name: 'Gemini Models',
       shortName: 'Gemini',
       buckets: [
-        { window: '5h', label: '5h', pct: 78, resetTime: futureShort },
-        { window: 'weekly', label: '周', pct: 93, resetTime: futureWeek },
+        { window: '5h', label: '5h', pct: 78, consumed: true, resetTime: futureShort },
+        { window: 'weekly', label: '周', pct: 93, consumed: true, resetTime: futureWeek },
       ],
     }, 0, new Map(), new Map(), true, new Map(), new Map());
     assert(dualHtml.includes('agy-ta-pool-row'));
     assert(dualHtml.includes('agy-ta-ring-arc'));
     assert(dualHtml.includes('data-target-offset='));
-    assert(dualHtml.includes('data-target-width="93%"'));
+    assert(dualHtml.includes('transform:translate3d(-100.00%,0,0)'));
+    assert(dualHtml.includes('data-target-transform="translate3d(-7.00%,0,0)"'));
     assert(dualHtml.includes('>78%<'));
     assert(dualHtml.includes('agy-ta-pool-reset')); // < 100% weekly shows bar countdown
     assert(dualHtml.includes('4d')); // weekly reset on left bar
     assert(dualHtml.includes('agy-ta-pool-long-reset')); // 5h reset at 3 o'clock when < 100%
     assert(dualHtml.includes('4h')); // 5h reset on right 3-o'clock
-    // Full 100% hides countdowns (both long & short); 100% inside ring gets .is-full-pct
+    // Lightly consumed weekly (0.996 -> pct 99, consumed: true) shows 6d23h countdown even right after trigger
+    const lightlyConsumedHtml = helperCtx.renderPoolRowHtml('acct1b', {
+      name: 'Gemini Models',
+      shortName: 'Gemini',
+      buckets: [
+        { window: '5h', label: '5h', pct: 99, consumed: true, resetTime: futureShort },
+        { window: 'weekly', label: '周', pct: 99, consumed: true, resetTime: freshWeek },
+      ],
+    }, 0, new Map(), new Map(), true, new Map(), new Map());
+    assert(lightlyConsumedHtml.includes('agy-ta-pool-reset'));
+    assert(lightlyConsumedHtml.includes('6d23h'));
+    assert(lightlyConsumedHtml.includes('>99%<'));
+    // Full 100% untouched hides countdowns (both long & short); 100% inside ring gets .is-full-pct
     const fullBothHtml = helperCtx.renderPoolRowHtml('acct2', {
       name: 'Claude and GPT models',
       shortName: 'Claude / GPT',
       buckets: [
-        { window: '5h', label: '5h', pct: 100, resetTime: futureShort },
-        { window: 'weekly', label: '周', pct: 100, resetTime: futureWeek },
+        { window: '5h', label: '5h', pct: 100, consumed: false, resetTime: futureShort },
+        { window: 'weekly', label: '周', pct: 100, consumed: false, resetTime: futureWeek },
       ],
     }, 1, new Map(), new Map(), true);
     assert(!fullBothHtml.includes('agy-ta-pool-reset'));

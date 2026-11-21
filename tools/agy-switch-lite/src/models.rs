@@ -139,6 +139,8 @@ pub struct QuotaData {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subscription_tier: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier_updated_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota_groups: Option<Vec<QuotaGroup>>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub model_forwarding_rules: HashMap<String, String>,
@@ -151,6 +153,7 @@ impl QuotaData {
             last_updated: now_unix(),
             is_forbidden: false,
             subscription_tier: None,
+            tier_updated_at: None,
             quota_groups: None,
             model_forwarding_rules: HashMap::new(),
         }

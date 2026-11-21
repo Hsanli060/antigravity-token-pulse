@@ -60,9 +60,15 @@ nextMap.set(barKey, clamped);
 }
 const shouldAnimate = (prev === undefined && clamped > 0) || (prev !== undefined && Math.abs(prev - clamped) >= 0.05);
 const initial = shouldAnimate ? (prev !== undefined ? prev : 0) : clamped;
+const initialScale = clamped > 0 ? Math.max(0, Math.min(1, initial / clamped)) : 0;
+const initTx = (initial - 100).toFixed(2);
+const targetTx = (clamped - 100).toFixed(2);
 return {
-initialStr: initial.toFixed(2),
-targetAttr: shouldAnimate ? ` data-target-width="${clamped.toFixed(2)}%"` : '',
+widthStr: clamped.toFixed(2),
+initialScaleStr: initialScale.toFixed(4),
+scaleTargetAttr: shouldAnimate ? ' data-target-transform="scaleX(1)"' : '',
+initSlideStr: `translate3d(${initTx}%,0,0)`,
+slideTargetAttr: shouldAnimate ? ` data-target-transform="translate3d(${targetTx}%,0,0)"` : '',
 };
 }
 function buildDualProgressHtml(desktop, cli, total, maxTotal, barKey, prevMap, nextMap) {
@@ -76,7 +82,7 @@ const cliPct = splitTotal > 0 ? Math.max(0, 100 - desktopPct) : 0;
 const anim = resolveBreakdownBarAnim(barKey, widthPct, prevMap, nextMap);
 return `
 <div class="agy-ta-bar-track">
-<div class="agy-ta-bar-fill" style="width:${anim.initialStr}%;"${anim.targetAttr}>
+<div class="agy-ta-bar-fill" style="width:${anim.widthStr}%; transform:scaleX(${anim.initialScaleStr});"${anim.scaleTargetAttr}>
 <div class="agy-ta-seg-desktop" style="width:${desktopPct.toFixed(2)}%;"></div>
 <div class="agy-ta-seg-cli" style="width:${cliPct.toFixed(2)}%;"></div>
 </div>
@@ -103,7 +109,7 @@ segsHtml = `<div class="agy-ta-seg-model" style="width:100%; background:#64748B;
 const anim = resolveBreakdownBarAnim(barKey, widthPct, prevMap, nextMap);
 return `
 <div class="agy-ta-bar-track">
-<div class="agy-ta-bar-fill" style="width:${anim.initialStr}%;"${anim.targetAttr}>
+<div class="agy-ta-bar-fill" style="width:${anim.widthStr}%; transform:scaleX(${anim.initialScaleStr});"${anim.scaleTargetAttr}>
 ${segsHtml}
 </div>
 </div>
@@ -540,7 +546,7 @@ modelPanelHtml = `
 <div class="agy-ta-panel">
 <div class="agy-ta-panel-title" title="${escHtml(modelPanelTitle)}">${escHtml(modelPanelTitle)}</div>
 <div class="agy-ta-bar-track" style="height:10px;">
-<div class="agy-ta-bar-fill" style="width:${modelsAllAnim.initialStr}%;"${modelsAllAnim.targetAttr}>
+<div class="agy-ta-bar-fill" style="width:${modelsAllAnim.widthStr}%; transform:scaleX(${modelsAllAnim.initialScaleStr});"${modelsAllAnim.scaleTargetAttr}>
 ${modelEntries.map(([name, m]) => {
 const mTot = Number(m && m.total) || 0;
 const pct = totalModelSum > 0 ? (mTot / totalModelSum) * 100 : 0;
@@ -569,7 +575,7 @@ return `
 <span class="agy-ta-comp-val">${formatActivityTokens(mTot)} (${pct.toFixed(1)}%)</span>
 </div>
 <div class="agy-ta-comp-track">
-<div class="agy-ta-comp-fill" style="width:${modelBarAnim.initialStr}%; background:${col};"${modelBarAnim.targetAttr}></div>
+<div class="agy-ta-comp-fill" style="transform:${modelBarAnim.initSlideStr}; background:${col};"${modelBarAnim.slideTargetAttr}></div>
 </div>
 <div class="agy-ta-model-meta" title="${escHtml(metaText)}">
 ${escHtml(metaText)}
@@ -598,7 +604,7 @@ nextHtml = `
 <span class="agy-ta-comp-val">${formatActivityTokens(allIn)} (${inPct.toFixed(1)}%)</span>
 </div>
 <div class="agy-ta-comp-track">
-<div class="agy-ta-comp-fill" style="width:${inAnim.initialStr}%; background:var(--agy-ta-tok-in, #A78BFA);"${inAnim.targetAttr}></div>
+<div class="agy-ta-comp-fill" style="transform:${inAnim.initSlideStr}; background:var(--agy-ta-tok-in, #A78BFA);"${inAnim.slideTargetAttr}></div>
 </div>
 </div>
 <div class="agy-ta-comp-item">
@@ -607,7 +613,7 @@ nextHtml = `
 <span class="agy-ta-comp-val">${formatActivityTokens(allCache)} (${cacheCompPct.toFixed(1)}%)</span>
 </div>
 <div class="agy-ta-comp-track">
-<div class="agy-ta-comp-fill" style="width:${cacheAnim.initialStr}%; background:var(--agy-ta-desktop-color, #D965B5);"${cacheAnim.targetAttr}></div>
+<div class="agy-ta-comp-fill" style="transform:${cacheAnim.initSlideStr}; background:var(--agy-ta-desktop-color, #D965B5);"${cacheAnim.slideTargetAttr}></div>
 </div>
 </div>
 <div class="agy-ta-comp-item">
@@ -616,14 +622,14 @@ nextHtml = `
 <span class="agy-ta-comp-val">${formatActivityTokens(allOut)} (${outPct.toFixed(1)}%)</span>
 </div>
 <div class="agy-ta-comp-track">
-<div class="agy-ta-comp-fill" style="width:${outAnim.initialStr}%; background:var(--agy-ta-tok-out, #34D399);"${outAnim.targetAttr}></div>
+<div class="agy-ta-comp-fill" style="transform:${outAnim.initSlideStr}; background:var(--agy-ta-tok-out, #34D399);"${outAnim.slideTargetAttr}></div>
 </div>
 </div>
 </div>
 <div class="agy-ta-panel">
 <div class="agy-ta-panel-title" title="${escHtml(srcPanelTitle)}">${escHtml(srcPanelTitle)}</div>
 <div class="agy-ta-bar-track" style="height:10px;">
-<div class="agy-ta-bar-fill" style="width:${srcAllAnim.initialStr}%;"${srcAllAnim.targetAttr}>
+<div class="agy-ta-bar-fill" style="width:${srcAllAnim.widthStr}%; transform:scaleX(${srcAllAnim.initialScaleStr});"${srcAllAnim.scaleTargetAttr}>
 <div class="agy-ta-seg-desktop" style="width:${desktopPct.toFixed(2)}%;"></div>
 <div class="agy-ta-seg-cli" style="width:${cliPct.toFixed(2)}%;"></div>
 </div>
@@ -656,14 +662,14 @@ breakdownBarRenderedPct.set(k, v);
 }
 breakdownRenderedViewKey = viewKey;
 breakdownRenderedSignature = nextSig;
-const pendingBreakdownBars = listEl.querySelectorAll('[data-target-width]');
+const pendingBreakdownBars = listEl.querySelectorAll('[data-target-transform]');
 if (pendingBreakdownBars.length > 0) {
 const applyBreakdownBars = () => {
 for (const bar of pendingBreakdownBars) {
-const tw = bar.getAttribute('data-target-width');
-if (tw !== null) {
-bar.style.width = tw;
-bar.removeAttribute('data-target-width');
+const tf = bar.getAttribute('data-target-transform');
+if (tf !== null) {
+bar.style.transform = tf;
+bar.removeAttribute('data-target-transform');
 }
 }
 };
@@ -688,7 +694,7 @@ const diffMs = ts - Date.now();
 if (diffMs <= 60000) {
 return '即将重置';
 }
-const totalMin = Math.round(diffMs / 60000);
+const totalMin = Math.floor(diffMs / 60000);
 const days = Math.floor(totalMin / (60 * 24));
 const hours = Math.floor((totalMin % (60 * 24)) / 60);
 const mins = totalMin % 60;
@@ -741,7 +747,7 @@ const diffMs = ts - Date.now();
 if (diffMs <= 60000) {
 return '即将';
 }
-const totalMin = Math.round(diffMs / 60000);
+const totalMin = Math.floor(diffMs / 60000);
 const days = Math.floor(totalMin / (60 * 24));
 const hours = Math.floor((totalMin % (60 * 24)) / 60);
 const mins = totalMin % 60;
@@ -772,10 +778,10 @@ const fallback = [];
 const addFallbackGroup = (name, shortName, bShort, bLong) => {
 const buckets = [];
 if (bShort && typeof bShort.pct === 'number' && Number.isFinite(bShort.pct)) {
-buckets.push({ window: '5h', label: '5h', pct: Math.max(0, Math.min(100, Math.round(bShort.pct))), resetTime: bShort.resetTime || '' });
+buckets.push({ window: '5h', label: '5h', pct: Math.max(0, Math.min(100, Math.round(bShort.pct))), consumed: Boolean(bShort.consumed), resetTime: bShort.resetTime || '' });
 }
 if (bLong && typeof bLong.pct === 'number' && Number.isFinite(bLong.pct)) {
-buckets.push({ window: 'weekly', label: '周', pct: Math.max(0, Math.min(100, Math.round(bLong.pct))), resetTime: bLong.resetTime || '' });
+buckets.push({ window: 'weekly', label: '周', pct: Math.max(0, Math.min(100, Math.round(bLong.pct))), consumed: Boolean(bLong.consumed), resetTime: bLong.resetTime || '' });
 }
 if (buckets.length > 0) {
 fallback.push({ name, shortName, buckets });
@@ -823,7 +829,7 @@ const winLabel = (primary && primary.label) ? String(primary.label) : '额度';
 const resetFull = primary && primary.resetTime ? formatResetCountdown(primary.resetTime) : '';
 const resetShort = primary && primary.resetTime ? formatResetCountdownCompact(primary.resetTime) : '';
 const isDepleted = pct === 0;
-const showReset = Boolean(resetShort && pct !== null && pct < 100);
+const showReset = Boolean(resetShort && (primary.consumed === true || (pct !== null && pct < 100)));
 const barTip = `${fullName} (${winLabel})：${pct !== null ? `${pct}%` : '未知'}${resetFull ? ` · ${resetFull}` : ''}`;
 const fillColor = getQuotaBarColor(pct);
 const widthPct = pct !== null ? pct : 0;
@@ -834,6 +840,8 @@ barNextMap.set(barKey, pct);
 }
 const shouldAnimateBar = pct !== null && ((prevBarPct === undefined && pct > 0) || (prevBarPct !== undefined && prevBarPct !== pct));
 const initialBarWidth = shouldAnimateBar ? (prevBarPct !== undefined ? prevBarPct : 0) : widthPct;
+const initialBarTx = (initialBarWidth - 100).toFixed(2);
+const targetBarTx = (widthPct - 100).toFixed(2);
 const resetHtml = showReset
 ? `<span class="agy-ta-pool-reset${isDepleted ? ' is-depleted' : ''}">· ${escHtml(resetShort)}</span>`
 : '';
@@ -850,7 +858,7 @@ ringColHtml = renderQuotaRingHtml(fullName, secondary, prevPct);
 if (showThirdCol) {
 const secResetShort = secondary.resetTime ? formatResetCountdownCompact(secondary.resetTime) : '';
 const secResetFull = secondary.resetTime ? formatResetCountdown(secondary.resetTime) : '';
-const showSecReset = Boolean(secResetShort && secPct !== null && secPct < 100);
+const showSecReset = Boolean(secResetShort && (secondary.consumed === true || (secPct !== null && secPct < 100)));
 const secWinLbl = secondary.label ? String(secondary.label) : '短周期';
 const secTip = showSecReset ? `${fullName} ${secWinLbl}额度 · ${secResetFull || secResetShort}` : '';
 longResetColHtml = `<span class="agy-ta-pool-long-reset${secPct === 0 ? ' is-depleted' : ''}"${secTip ? ` title="${escHtml(secTip)}"` : ''}>${showSecReset ? escHtml(secResetShort) : ''}</span>`;
@@ -874,7 +882,7 @@ ${resetHtml}
 </span>
 <span class="agy-ta-pool-pct${isDepleted ? ' is-depleted' : ''}">${escHtml(pct !== null ? `${pct}%` : '—')}</span>
 </div>
-<div class="agy-ta-pool-track"><div class="agy-ta-pool-fill" style="width:${initialBarWidth}%; background:${fillColor};"${shouldAnimateBar ? ` data-target-width="${widthPct}%"` : ''}></div></div>
+<div class="agy-ta-pool-track"><div class="agy-ta-pool-fill" style="transform:translate3d(${initialBarTx}%,0,0); background:${fillColor};"${shouldAnimateBar ? ` data-target-transform="translate3d(${targetBarTx}%,0,0)"` : ''}></div></div>
 </div>
 <div class="agy-ta-pool-ring-col">${ringColHtml}</div>
 ${longResetColHtml}
@@ -1201,7 +1209,7 @@ return;
 }
 const listSig = `${accountsSwitchingId || ''}|${accountsDeletingId || ''}|${accountsPendingConfirmId || ''}|${accountsPendingConfirmType || ''}|${accountsCurrentId || ''}|` + orderedAccounts.map((a) => {
 const grps = resolveDynamicQuotaGroups(a.quota);
-const gSig = grps.map((gr) => `${gr.shortName}:${(gr.buckets || []).map((b) => `${b.window}=${b.pct}@${b.resetTime || ''}`).join(',')}`).join('/');
+const gSig = grps.map((gr) => `${gr.shortName}:${(gr.buckets || []).map((b) => `${b.window}=${b.pct}:${b.consumed ? 1 : 0}@${b.resetTime || ''}`).join(',')}`).join('/');
 return `${a.id}:${a.email || ''}:${a.label || ''}:${a.plan || ''}:${a.isCurrent ? 1 : 0}:${a.disabled ? 1 : 0}:${a.validationBlocked ? 1 : 0}:${a.isForbidden ? 1 : 0}:${gSig}`;
 }).join(';');
 if (listSig === accountsRenderedListSignature && listEl.childElementCount > 0) {
@@ -1293,7 +1301,7 @@ for (const [k, v] of nextBarPctMap.entries()) {
 accountsBarRenderedPct.set(k, v);
 }
 const pendingRings = listEl.querySelectorAll('.agy-ta-ring-arc[data-target-offset]');
-const pendingBars = listEl.querySelectorAll('.agy-ta-pool-fill[data-target-width]');
+const pendingBars = listEl.querySelectorAll('.agy-ta-pool-fill[data-target-transform]');
 if (pendingRings.length > 0 || pendingBars.length > 0) {
 const applyAnimations = () => {
 for (const arc of pendingRings) {
@@ -1304,10 +1312,10 @@ arc.removeAttribute('data-target-offset');
 }
 }
 for (const bar of pendingBars) {
-const targetWidth = bar.getAttribute('data-target-width');
-if (targetWidth !== null) {
-bar.style.width = targetWidth;
-bar.removeAttribute('data-target-width');
+const targetTf = bar.getAttribute('data-target-transform');
+if (targetTf !== null) {
+bar.style.transform = targetTf;
+bar.removeAttribute('data-target-transform');
 }
 }
 };
@@ -1382,7 +1390,10 @@ accountsPendingConfirmType = null;
 accountsErrorMsg = typeof res.error === 'string' && res.error ? res.error : '';
 if (forceRemote && res.refreshed && res.refreshSummary) {
 const s = res.refreshSummary;
-accountsStatusMsg = `已刷新 ${Number(s.success) || 0}/${Number(s.total) || accountsList.length} 个账号额度${Number(s.failed) > 0 ? `（${Number(s.failed)} 个失败）` : ''}`;
+const failedCount = Number(s.failed) || 0;
+if (failedCount > 0 && !accountsErrorMsg) {
+accountsErrorMsg = `部分账号额度刷新失败（${failedCount}/${Number(s.total) || accountsList.length} 个失败）`;
+}
 }
 renderActivityModalData();
 renderAccountsSection();
@@ -1728,6 +1739,17 @@ renderAccountsSection();
 function renderActivityModalData() {
 if (!activityOverlayEl)
 return;
+const light = isLightTheme();
+activityOverlayEl.classList.toggle(LIGHT_MODAL_CLASS, light);
+activityOverlayEl.setAttribute('data-agy-theme', light ? 'light' : 'dark');
+const tabBtns = activityOverlayEl.querySelectorAll('.agy-ta-tab[data-tab]');
+syncAccountsChromeAndVisibility();
+for (const btn of tabBtns) {
+btn.classList.toggle('is-active', btn.getAttribute('data-tab') === activityActiveTab);
+}
+if (activityActiveTab === 'accounts') {
+return;
+}
 const stats = activityStatsCache || normalizeActivityStats(null);
 if (activityRenderedTodayKey !== stats.todayKey) {
 buildHeatmapStructure(stats.todayKey);
@@ -1739,8 +1761,10 @@ const allTime = stats.allTime;
 const setRoleText = (role, txt, titleText) => {
 const el = activityOverlayEl.querySelector(`[data-role="${role}"]`);
 if (el) {
+if (el.textContent !== txt) {
 el.textContent = txt;
-if (typeof titleText === 'string') {
+}
+if (typeof titleText === 'string' && el.title !== titleText) {
 el.title = titleText;
 }
 }
@@ -1759,26 +1783,20 @@ setRoleText('kpi-month-val', formatActivityTokens(thisMonth.total));
 setRoleText('kpi-month-sub', monthSub, `${monthDays} · ${monthSub}`);
 setRoleText('kpi-all-val', formatActivityTokens(allTime.total));
 setRoleText('kpi-all-sub', allSub, allSub);
-const light = isLightTheme();
-activityOverlayEl.classList.toggle(LIGHT_MODAL_CLASS, light);
-activityOverlayEl.setAttribute('data-agy-theme', light ? 'light' : 'dark');
 const cells = activityOverlayEl.querySelectorAll('.agy-ta-cell[data-date]');
 for (const cell of cells) {
 const dateStr = cell.getAttribute('data-date');
 const day = getDayData(stats, dateStr);
-cell.style.background = getHeatmapColor(day.total, light);
+const nextBg = getHeatmapColor(day.total, light);
+if (cell.getAttribute('data-hm-bg') !== nextBg) {
+cell.setAttribute('data-hm-bg', nextBg);
+cell.style.background = nextBg;
+}
 }
 if (activityHoveredDate && activityHoveredCell) {
 showActivityTooltip(activityHoveredCell, activityHoveredDate);
 }
-const tabBtns = activityOverlayEl.querySelectorAll('.agy-ta-tab[data-tab]');
-syncAccountsChromeAndVisibility();
-for (const btn of tabBtns) {
-btn.classList.toggle('is-active', btn.getAttribute('data-tab') === activityActiveTab);
-}
-if (activityActiveTab !== 'accounts') {
 renderBreakdownSection(stats);
-}
 }
 async function refreshActivityModal() {
 if (!activityModalOpen)
@@ -1859,6 +1877,9 @@ activityOverlayEl = null;
 if (portalOverlaySignaled) {
 portalOverlaySignaled = false;
 setPortalOverlayOpenSafe(false);
+}
+if (typeof updateTelemetry === 'function') {
+void updateTelemetry();
 }
 }
 function handleBeforeUnload() {

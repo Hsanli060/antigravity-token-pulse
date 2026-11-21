@@ -185,7 +185,7 @@ async fn cmd_sync(root: &Path) -> Result<serde_json::Value, String> {
     }
 
     // Not in saved accounts yet -> auto-import and fetch initial quota!
-    let (fetched_quota, project_id) = match quota::fetch_quota(&access_token, None).await {
+    let (fetched_quota, project_id) = match quota::fetch_quota(&access_token, None, None, None).await {
         Ok((q, pid)) => (Some(q), pid),
         Err(_) => (None, None),
     };
@@ -273,7 +273,7 @@ async fn cmd_add(root: &Path) -> i32 {
         }
     };
 
-    let (fetched_quota, project_id) = match quota::fetch_quota(&token_resp.access_token, None).await {
+    let (fetched_quota, project_id) = match quota::fetch_quota(&token_resp.access_token, None, None, None).await {
         Ok((q, pid)) => (Some(q), pid),
         Err(_) => (None, None),
     };
@@ -329,7 +329,7 @@ async fn cmd_refresh(root: &Path, selector: Option<&str>) -> Result<serde_json::
     // Pre-warm OAuth client cache once before fanning out concurrently if any token needs refresh
     let needs_oauth_warm = targets.iter().any(|a| {
         !a.disabled
-            && (a.token.expiry_timestamp <= now_unix() + 900
+            && (a.token.expiry_timestamp <= now_unix() + oauth::TOKEN_REFRESH_SKEW_SECONDS
                 || a.token.access_token.trim().is_empty())
     });
     if needs_oauth_warm {
@@ -363,13 +363,29 @@ async fn cmd_refresh(root: &Path, selector: Option<&str>) -> Result<serde_json::
             match oauth::ensure_fresh_token(&root_clone, &acc.token).await {
                 Ok(fresh) => {
                     acc.token = fresh;
-                    match quota::fetch_quota(&acc.token.access_token, acc.token.project_id.as_deref())
-                        .await
+                    let cached_tier = acc
+                        .quota
+                        .as_ref()
+                        .and_then(|q| q.subscription_tier.as_deref());
+                    let cached_tier_ts = acc
+                        .quota
+                        .as_ref()
+                        .and_then(|q| q.tier_updated_at);
+                    match quota::fetch_quota(
+                        &acc.token.access_token,
+                        acc.token.project_id.as_deref(),
+                        cached_tier,
+                        cached_tier_ts,
+                    )
+                    .await
                     {
                         Ok((mut q, pid)) => {
                             if let Some(prev) = acc.quota.as_ref() {
                                 if q.subscription_tier.is_none() {
                                     q.subscription_tier = prev.subscription_tier.clone();
+                                }
+                                if q.tier_updated_at.is_none() {
+                                    q.tier_updated_at = prev.tier_updated_at;
                                 }
                             }
                             if pid.is_some() {

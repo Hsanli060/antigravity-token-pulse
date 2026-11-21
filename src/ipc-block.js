@@ -975,12 +975,21 @@ function normalizePlanBadge(rawTier) {
   if (/ultra/i.test(s)) return 'ULTRA';
   if (/pro/i.test(s)) return 'PRO';
   if (/enterprise|business|pay/i.test(s)) return 'GCP';
-  if (/free|standard/i.test(s)) return 'FREE';
+  if (/free|standard|starter|^antigravity(?:\s|$)/i.test(s)) return 'FREE';
   return s.length > 12 ? s.slice(0, 12).toUpperCase() : s.toUpperCase();
 }
 
+function fractionToQuotaPct(frac) {
+  if (!Number.isFinite(frac)) return null;
+  if (frac <= 0) return 0;
+  if (frac >= 1) return 100;
+  return Math.max(0, Math.min(99, Math.round(frac * 100)));
+}
+
 function extractBucketWindowSummary(buckets, matcherRe) {
+  let chosenFrac = null;
   let chosenPct = null;
+  let chosenConsumed = false;
   let chosenReset = '';
   for (const b of buckets || []) {
     if (!b || typeof b !== 'object') continue;
@@ -989,14 +998,18 @@ function extractBucketWindowSummary(buckets, matcherRe) {
     if (b.remaining_fraction_known === false) continue;
     const frac = Number(b.remaining_fraction);
     if (!Number.isFinite(frac)) continue;
-    const pct = Math.max(0, Math.min(100, Math.round(frac * 100)));
+    const pct = fractionToQuotaPct(frac);
+    if (pct === null) continue;
+    const consumed = frac < 1;
     const reset = sanitizeSafeText(b.reset_time, 64);
-    if (chosenPct === null || pct < chosenPct) {
+    if (chosenFrac === null || frac < chosenFrac) {
+      chosenFrac = frac;
       chosenPct = pct;
+      chosenConsumed = consumed;
       chosenReset = reset;
     }
   }
-  return { pct: chosenPct, resetTime: chosenReset };
+  return { pct: chosenPct, consumed: chosenConsumed, resetTime: chosenReset };
 }
 
 function parseQuotaWindowMeta(rawWindow, rawBucketId) {
@@ -1064,23 +1077,27 @@ function sanitizeDynamicQuotaGroups(rawGroups) {
       if (b.remaining_fraction_known === false) continue;
       const frac = Number(b.remaining_fraction);
       if (!Number.isFinite(frac)) continue;
-      const pct = Math.max(0, Math.min(100, Math.round(frac * 100)));
+      const pct = fractionToQuotaPct(frac);
+      if (pct === null) continue;
+      const consumed = frac < 1;
       const resetTime = sanitizeSafeText(b.reset_time, 64);
       const meta = parseQuotaWindowMeta(b.window, b.bucket_id);
       const existing = byWindow.get(meta.key);
-      if (!existing || pct < existing.pct) {
+      if (!existing || frac < existing.frac) {
         byWindow.set(meta.key, {
           window: meta.key,
           label: meta.label,
           order: meta.order,
+          frac,
           pct,
+          consumed,
           resetTime,
         });
       }
     }
     const buckets = Array.from(byWindow.values())
       .sort((a, b) => a.order - b.order)
-      .map(({ window, label, pct, resetTime }) => ({ window, label, pct, resetTime }));
+      .map(({ window, label, pct, consumed, resetTime }) => ({ window, label, pct, consumed, resetTime }));
     if (buckets.length === 0) continue;
     const name = sanitizeSafeText(g.display_name, 48) || formatQuotaGroupShortName('', rawBuckets);
     result.push({
@@ -1193,7 +1210,7 @@ function extractAccountQuotaSummary(rawQuota) {
       return {
         name: entry.name,
         shortName: entry.shortName,
-        buckets: [{ window: winLabel, label: winLabel, pct: entry.pct, resetTime: entry.resetTime }],
+        buckets: [{ window: winLabel, label: winLabel, pct: entry.pct, consumed: entry.pct < 100, resetTime: entry.resetTime }],
       };
     });
     const geminiEntry = familyMap.get('gemini') || Array.from(familyMap.values())[0] || null;

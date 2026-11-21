@@ -27,7 +27,11 @@ const cells = activityOverlayEl.querySelectorAll('.agy-ta-cell[data-date]');
 for (const cell of cells) {
 const dateStr = cell.getAttribute('data-date');
 const day = getDayData(stats, dateStr);
-cell.style.background = getHeatmapColor(day.total, light);
+const nextBg = getHeatmapColor(day.total, light);
+if (cell.getAttribute('data-hm-bg') !== nextBg) {
+cell.setAttribute('data-hm-bg', nextBg);
+cell.style.background = nextBg;
+}
 }
 }
 }
@@ -36,7 +40,7 @@ return light;
 }
 function updateBarLayout(footer, leftGroup, bar) {
 try {
-if (!footer || !leftGroup || !bar)
+if (activityModalOpen || !footer || !leftGroup || !bar)
 return;
 const footerWidth = Number(footer.clientWidth) || 0;
 const leftWidth = Number(leftGroup.clientWidth) || 0;
@@ -510,7 +514,7 @@ return null;
 })()`;
 let isPolling = false;
 async function updateTelemetry() {
-if (isPolling)
+if (isPolling || activityModalOpen)
 return;
 isPolling = true;
 try {

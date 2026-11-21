@@ -17,7 +17,7 @@ use uuid::Uuid;
 const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 const USERINFO_URL: &str = "https://www.googleapis.com/oauth2/v2/userinfo";
 const AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
-const TOKEN_REFRESH_SKEW_SECONDS: i64 = 900;
+pub const TOKEN_REFRESH_SKEW_SECONDS: i64 = 300;
 
 static OAUTH_CLIENT_MEM: OnceLock<(String, String)> = OnceLock::new();
 
@@ -329,6 +329,8 @@ static SHARED_HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
 pub fn build_http_client(timeout_secs: u64) -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .timeout(Duration::from_secs(timeout_secs))
+        .tcp_nodelay(true)
+        .http2_adaptive_window(true)
         .pool_max_idle_per_host(24)
         .build()
         .map_err(|e| format!("Cannot build HTTP client: {e}"))

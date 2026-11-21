@@ -1,6 +1,6 @@
 [package]
 name = "agy-switch"
-version = "4.10.18-lite"
+version = "4.10.19-lite"
 description = "Lightweight headless Antigravity account switcher CLI"
 edition = "2021"
 

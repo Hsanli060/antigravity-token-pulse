@@ -328,7 +328,7 @@ style.textContent = `
 box-sizing: border-box;
 }
 #${MODAL_ID} {
---agy-ta-overlay-bg: rgba(10, 10, 16, 0.58);
+--agy-ta-overlay-bg: rgba(8, 9, 15, 0.72);
 --agy-ta-fg: #E8E8F0;
 --agy-ta-card-bg: #22222C;
 --agy-ta-card-border: rgba(255, 255, 255, 0.1);
@@ -419,7 +419,6 @@ position: fixed;
 inset: 0;
 z-index: 2147483640;
 background: var(--agy-ta-overlay-bg);
-backdrop-filter: blur(4px);
 display: flex;
 align-items: center;
 justify-content: center;
@@ -430,7 +429,7 @@ color: var(--agy-ta-fg);
 user-select: none;
 }
 #${MODAL_ID}.${LIGHT_MODAL_CLASS} {
---agy-ta-overlay-bg: rgba(15, 23, 42, 0.36);
+--agy-ta-overlay-bg: rgba(15, 23, 42, 0.42);
 --agy-ta-fg: #1F2328;
 --agy-ta-card-bg: #FFFFFF;
 --agy-ta-card-border: rgba(15, 23, 42, 0.12);
@@ -970,6 +969,7 @@ gap: 6px;
 min-width: 0;
 flex-shrink: 0;
 box-shadow: var(--agy-ta-elev-shadow);
+contain: layout style paint;
 }
 #${MODAL_ID} .agy-ta-row-top {
 display: flex;
@@ -1013,13 +1013,16 @@ border-radius: 999px;
 background: var(--agy-ta-track-bg);
 overflow: hidden;
 flex-shrink: 0;
+contain: layout style paint;
 }
 #${MODAL_ID} .agy-ta-bar-fill {
 height: 100%;
 display: flex;
 border-radius: 999px;
 overflow: hidden;
-transition: width 1.55s cubic-bezier(0.22, 0.85, 0.32, 1);
+transform-origin: left center;
+will-change: transform;
+transition: transform 1.45s cubic-bezier(0.22, 0.85, 0.32, 1);
 }
 #${MODAL_ID} .agy-ta-seg-desktop {
 height: 100%;
@@ -1087,6 +1090,7 @@ gap: 10px;
 min-width: 0;
 flex-shrink: 0;
 box-shadow: var(--agy-ta-elev-shadow);
+contain: layout style paint;
 }
 #${MODAL_ID} .agy-ta-panel-title {
 font-size: 12px;
@@ -1156,11 +1160,14 @@ border-radius: 999px;
 background: var(--agy-ta-track-bg);
 overflow: hidden;
 flex-shrink: 0;
+contain: layout style paint;
 }
 #${MODAL_ID} .agy-ta-comp-fill {
+width: 100%;
 height: 100%;
 border-radius: 999px;
-transition: width 1.55s cubic-bezier(0.22, 0.85, 0.32, 1);
+will-change: transform;
+transition: transform 1.45s cubic-bezier(0.22, 0.85, 0.32, 1);
 }
 #${MODAL_ID} .agy-ta-empty {
 flex: 1 1 auto;
@@ -1466,6 +1473,7 @@ padding: 9px 11px;
 border-radius: 10px;
 min-width: 0;
 align-self: stretch;
+contain: layout style paint;
 transition: border-color 0.18s ease, background 0.18s ease;
 }
 #${MODAL_ID} .agy-ta-acct-row.is-active {
@@ -1652,11 +1660,14 @@ height: 5px;
 border-radius: 999px;
 background: var(--agy-ta-track-bg);
 overflow: hidden;
+contain: layout style paint;
 }
 #${MODAL_ID} .agy-ta-pool-fill {
+width: 100%;
 height: 100%;
 border-radius: 999px;
-transition: width 1.6s cubic-bezier(0.22, 0.85, 0.32, 1), background-color 0.3s ease;
+will-change: transform;
+transition: transform 1.5s cubic-bezier(0.22, 0.85, 0.32, 1), background-color 0.3s ease;
 }
 #${MODAL_ID} .agy-ta-pool-ring-col {
 display: flex;
@@ -1677,6 +1688,7 @@ display: inline-flex;
 align-items: center;
 justify-content: center;
 cursor: default;
+contain: strict;
 }
 #${MODAL_ID} .agy-ta-ring-svg {
 width: 32px;
@@ -1693,7 +1705,8 @@ stroke-width: 2.4;
 fill: none;
 stroke-width: 2.4;
 stroke-linecap: round;
-transition: stroke-dashoffset 1.7s cubic-bezier(0.22, 0.85, 0.32, 1), stroke 0.3s ease;
+will-change: stroke-dashoffset;
+transition: stroke-dashoffset 1.6s cubic-bezier(0.22, 0.85, 0.32, 1), stroke 0.3s ease;
 }
 #${MODAL_ID} .agy-ta-ring-val {
 position: absolute;

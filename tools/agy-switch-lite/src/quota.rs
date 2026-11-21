@@ -4,23 +4,22 @@ use serde::Deserialize;
 use serde_json::json;
 use std::collections::HashMap;
 
-const LOAD_PROJECT_ENDPOINTS: [&str; 3] = [
-    "https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:loadCodeAssist",
+const LOAD_PROJECT_ENDPOINTS: [&str; 2] = [
     "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist",
-    "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist",
+    "https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:loadCodeAssist",
 ];
 
-const QUOTA_API_ENDPOINTS: [&str; 3] = [
+const QUOTA_API_ENDPOINTS: [&str; 2] = [
     "https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels",
     "https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:fetchAvailableModels",
-    "https://cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels",
 ];
 
-const QUOTA_SUMMARY_ENDPOINTS: [&str; 3] = [
+const QUOTA_SUMMARY_ENDPOINTS: [&str; 2] = [
     "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary",
     "https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:retrieveUserQuotaSummary",
-    "https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary",
 ];
+
+const TIER_REFRESH_TTL_SECONDS: i64 = 6 * 3600;
 
 #[derive(Debug, Deserialize)]
 struct Tier {
@@ -336,39 +335,114 @@ async fn fetch_available_models(
     Err(last_err)
 }
 
+fn force_full_refresh() -> bool {
+    matches!(
+        std::env::var("AGY_SWITCH_FULL_REFRESH")
+            .ok()
+            .as_deref()
+            .map(str::trim),
+        Some("1" | "true" | "TRUE" | "yes" | "YES")
+    )
+}
+
 pub async fn fetch_quota(
     access_token: &str,
     cached_project_id: Option<&str>,
+    cached_tier: Option<&str>,
+    cached_tier_updated_at: Option<i64>,
 ) -> Result<(QuotaData, Option<String>), String> {
     let client = shared_http_client()?;
     let ua = hub_user_agent();
-    let clean_cached = cached_project_id.map(str::trim).filter(|s| !s.is_empty());
+    let clean_cached_pid = cached_project_id.map(str::trim).filter(|s| !s.is_empty());
+    let clean_cached_tier = cached_tier.map(str::trim).filter(|s| !s.is_empty());
+    let full = force_full_refresh();
+    let now = now_unix();
+    let tier_is_fresh = clean_cached_tier.is_some()
+        && cached_tier_updated_at.is_some_and(|ts| ts > 0 && now.saturating_sub(ts) < TIER_REFRESH_TTL_SECONDS);
 
-    if let Some(pid) = clean_cached {
-        // Fast path: cached project_id exists -> run all 3 Google APIs concurrently in 1 parallel RTT!
-        let ((fetched_pid, tier), models_res, groups) = tokio::join!(
+    // Ultra-fast path: cached project_id + fresh tier -> ONLY 1 lightweight retrieveUserQuotaSummary POST!
+    // Falls back to fetchAvailableModels only if summary fails or returns no buckets.
+    if let Some(pid) = clean_cached_pid {
+        if !full && tier_is_fresh {
+            if let Some(groups) = fetch_quota_summary(client, access_token, Some(pid), &ua).await {
+                let mut q = QuotaData::new();
+                q.last_updated = now_unix();
+                q.subscription_tier = clean_cached_tier.map(str::to_string);
+                q.tier_updated_at = cached_tier_updated_at;
+                q.quota_groups = Some(groups);
+                return Ok((q, Some(pid.to_string())));
+            }
+            let mut q = fetch_available_models(client, access_token, Some(pid), &ua).await?;
+            q.subscription_tier = clean_cached_tier.map(str::to_string);
+            q.tier_updated_at = cached_tier_updated_at;
+            return Ok((q, Some(pid.to_string())));
+        }
+
+        // Cached project_id exists, but tier is missing/stale (or full refresh requested):
+        // run loadCodeAssist + retrieveUserQuotaSummary concurrently on the same daily host,
+        // and only fetch fetchAvailableModels if summary failed or full refresh was forced.
+        let ((fetched_pid, fetched_tier), groups) = tokio::join!(
             fetch_project_and_tier(client, access_token, &ua),
-            fetch_available_models(client, access_token, Some(pid), &ua),
             fetch_quota_summary(client, access_token, Some(pid), &ua),
         );
         let project_id = fetched_pid.or_else(|| Some(pid.to_string()));
-        let mut q = models_res?;
-        q.subscription_tier = tier;
+        let resolved_tier = fetched_tier
+            .clone()
+            .or_else(|| clean_cached_tier.map(str::to_string));
+        let resolved_tier_ts = if fetched_tier.is_some() {
+            Some(now_unix())
+        } else {
+            cached_tier_updated_at
+        };
+
+        if !full {
+            if let Some(groups) = groups {
+                let mut q = QuotaData::new();
+                q.last_updated = now_unix();
+                q.subscription_tier = resolved_tier;
+                q.tier_updated_at = resolved_tier_ts;
+                q.quota_groups = Some(groups);
+                return Ok((q, project_id));
+            }
+        }
+
+        let mut q = fetch_available_models(client, access_token, project_id.as_deref(), &ua).await?;
+        q.subscription_tier = resolved_tier;
+        q.tier_updated_at = resolved_tier_ts;
         if !q.is_forbidden {
             q.quota_groups = groups;
         }
         return Ok((q, project_id));
     }
 
-    // First-time account without cached project_id: resolve project_id first, then parallelize models + summary
-    let (fetched_pid, tier) = fetch_project_and_tier(client, access_token, &ua).await;
+    // First-time account without cached project_id: resolve project_id + tier first, then fetch summary
+    // (only fall back to fetchAvailableModels if summary unavailable or full refresh requested).
+    let (fetched_pid, fetched_tier) = fetch_project_and_tier(client, access_token, &ua).await;
     let project_id = fetched_pid;
-    let (models_res, groups) = tokio::join!(
-        fetch_available_models(client, access_token, project_id.as_deref(), &ua),
-        fetch_quota_summary(client, access_token, project_id.as_deref(), &ua),
-    );
-    let mut q = models_res?;
-    q.subscription_tier = tier;
+    let resolved_tier = fetched_tier
+        .clone()
+        .or_else(|| clean_cached_tier.map(str::to_string));
+    let resolved_tier_ts = if fetched_tier.is_some() {
+        Some(now_unix())
+    } else {
+        cached_tier_updated_at
+    };
+
+    let groups = fetch_quota_summary(client, access_token, project_id.as_deref(), &ua).await;
+    if !full {
+        if let Some(groups) = groups {
+            let mut q = QuotaData::new();
+            q.last_updated = now_unix();
+            q.subscription_tier = resolved_tier;
+            q.tier_updated_at = resolved_tier_ts;
+            q.quota_groups = Some(groups);
+            return Ok((q, project_id));
+        }
+    }
+
+    let mut q = fetch_available_models(client, access_token, project_id.as_deref(), &ua).await?;
+    q.subscription_tier = resolved_tier;
+    q.tier_updated_at = resolved_tier_ts;
     if !q.is_forbidden {
         q.quota_groups = groups;
     }
