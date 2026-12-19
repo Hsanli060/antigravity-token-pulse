@@ -1,3 +1,4 @@
+mod browser_cookies;
 mod dpapi;
 mod models;
 mod oauth;
@@ -24,6 +25,8 @@ Usage:
   agy-switch delete <ACCOUNT_ID|EMAIL> [--json]
   agy-switch refresh [ACCOUNT_ID|EMAIL] [--json]
   agy-switch switch <ACCOUNT_ID|EMAIL> [--target app|agy] [--json]
+  agy-switch sync-cookies [--json]
+  agy-switch sync-cookies --clear-domain <DOMAIN> [--json]
 ";
 
 fn emit_line(val: serde_json::Value) {
@@ -49,8 +52,8 @@ fn fast_local_current_align(root: &Path) -> Option<String> {
         return Some(acc.id.clone());
     }
 
-    // 2. Match via id_token JWT email (if present)
-    if let Some(email) = live.id_token.as_deref().and_then(system::decode_jwt_email) {
+    // 2. Match via unified `id_token_email` or `id_token` JWT email (if present)
+    if let Some(email) = system::resolve_live_email(&live) {
         if let Some(acc) = accounts
             .iter()
             .find(|a| a.email.eq_ignore_ascii_case(&email))
@@ -116,7 +119,26 @@ async fn cmd_sync(root: &Path) -> Result<serde_json::Value, String> {
         }));
     }
 
-    // Fast path 2: cached rt_hash -> email already in saved accounts
+    // Fast path 2: unified `id_token_email` or `id_token` JWT email already in saved accounts
+    if let Some(live_email) = system::resolve_live_email(&live) {
+        if let Some(acc) = accounts
+            .iter()
+            .find(|a| a.email.eq_ignore_ascii_case(&live_email))
+        {
+            store::save_identity_cache_entry(root, &rt_hash, &acc.email);
+            let changed = store::set_current_account_id(root, &acc.id)?;
+            return Ok(json!({
+                "schema_version": 1,
+                "synced": true,
+                "imported": false,
+                "changed": changed,
+                "current_account_id": acc.id,
+                "email": acc.email
+            }));
+        }
+    }
+
+    // Fast path 3: cached rt_hash -> email already in saved accounts
     let cache = store::load_identity_cache(root);
     if let Some(cached_email) = cache.get(&rt_hash) {
         if let Some(acc) = accounts
@@ -136,27 +158,55 @@ async fn cmd_sync(root: &Path) -> Result<serde_json::Value, String> {
     }
 
     // Network resolve: use live access_token first (or refresh live refresh_token) to get UserInfo
-    let (access_token, expires_in, id_token, user_info) =
+    let initial_client_key = if live.unified {
+        Some(oauth::OAUTH_CLIENT_KEY_UNIFIED)
+    } else {
+        None
+    };
+    let (access_token, expires_in, id_token, resolved_client_key, user_info) =
         if !live.access_token.is_empty() {
             match oauth::get_user_info(&live.access_token).await {
-                Ok(u) => (live.access_token.clone(), 1800, live.id_token.clone(), u),
+                Ok(u) => (
+                    live.access_token.clone(),
+                    1800,
+                    live.id_token.clone(),
+                    initial_client_key.map(str::to_string),
+                    u,
+                ),
                 Err(_) => {
-                    let t = oauth::refresh_access_token(
+                    let (t, rk) = oauth::refresh_access_token_with_key(
                         root,
                         &live.refresh_token,
                         live.id_token.as_deref(),
+                        initial_client_key,
                     )
                     .await?;
                     let u = oauth::get_user_info(&t.access_token).await?;
-                    (t.access_token, t.expires_in, t.id_token.or(live.id_token.clone()), u)
+                    (
+                        t.access_token,
+                        t.expires_in,
+                        t.id_token.or(live.id_token.clone()),
+                        rk,
+                        u,
+                    )
                 }
             }
         } else {
-            let t =
-                oauth::refresh_access_token(root, &live.refresh_token, live.id_token.as_deref())
-                    .await?;
+            let (t, rk) = oauth::refresh_access_token_with_key(
+                root,
+                &live.refresh_token,
+                live.id_token.as_deref(),
+                initial_client_key,
+            )
+            .await?;
             let u = oauth::get_user_info(&t.access_token).await?;
-            (t.access_token, t.expires_in, t.id_token.or(live.id_token.clone()), u)
+            (
+                t.access_token,
+                t.expires_in,
+                t.id_token.or(live.id_token.clone()),
+                rk,
+                u,
+            )
         };
 
     let email = user_info.email.trim().to_string();
@@ -189,7 +239,7 @@ async fn cmd_sync(root: &Path) -> Result<serde_json::Value, String> {
         Ok((q, pid)) => (Some(q), pid),
         Err(_) => (None, None),
     };
-    let token_data = TokenData::new(
+    let mut token_data = TokenData::new(
         access_token,
         live.refresh_token,
         expires_in,
@@ -198,6 +248,7 @@ async fn cmd_sync(root: &Path) -> Result<serde_json::Value, String> {
         false,
         id_token,
     );
+    token_data.oauth_client_key = resolved_client_key;
     let (saved, created) = store::upsert_account(
         root,
         email.clone(),
@@ -327,13 +378,29 @@ async fn cmd_refresh(root: &Path, selector: Option<&str>) -> Result<serde_json::
 
     let total = targets.len();
     // Pre-warm OAuth client cache once before fanning out concurrently if any token needs refresh
-    let needs_oauth_warm = targets.iter().any(|a| {
+    let needs_legacy_oauth_warm = targets.iter().any(|a| {
         !a.disabled
+            && a.token.oauth_client_key.as_deref() != Some(oauth::OAUTH_CLIENT_KEY_UNIFIED)
             && (a.token.expiry_timestamp <= now_unix() + oauth::TOKEN_REFRESH_SKEW_SECONDS
                 || a.token.access_token.trim().is_empty())
     });
-    if needs_oauth_warm {
+    if needs_legacy_oauth_warm {
         let _ = oauth::resolve_oauth_client(root, None, None).await;
+    }
+    let needs_unified_oauth_warm = targets.iter().any(|a| {
+        !a.disabled
+            && a.token.oauth_client_key.as_deref() == Some(oauth::OAUTH_CLIENT_KEY_UNIFIED)
+            && (a.token.expiry_timestamp <= now_unix() + oauth::TOKEN_REFRESH_SKEW_SECONDS
+                || a.token.access_token.trim().is_empty())
+    });
+    if needs_unified_oauth_warm {
+        let _ = oauth::resolve_oauth_client_for_key(
+            root,
+            Some(oauth::OAUTH_CLIENT_KEY_UNIFIED),
+            None,
+            None,
+        )
+        .await;
     }
 
     let max_concurrency = std::env::var("AGY_SWITCH_REFRESH_CONCURRENCY")
@@ -534,6 +601,8 @@ async fn cmd_switch(
     system::write_credentials(&acc, true)?;
     store::set_current_account_id(root, &acc.id)?;
 
+    let cookie_sync = browser_cookies::sync_if_enabled(root);
+
     if should_relaunch {
         if let Some(exe) = relaunch_exe {
             system::start_antigravity_detached(&exe)?;
@@ -545,7 +614,42 @@ async fn cmd_switch(
         "switched": true,
         "account_id": acc.id,
         "email": acc.email,
-        "target": target
+        "target": target,
+        "cookie_sync": cookie_sync
+    }))
+}
+
+fn cmd_sync_cookies(root: &Path, clear_domain: Option<&str>) -> Result<serde_json::Value, String> {
+    let _lock = store::SwitchLock::acquire(root)?;
+    let pool_path = browser_cookies::shared_pool_path(root);
+    let parts_dir = browser_cookies::default_partitions_dir();
+
+    if let Some(domain) = clear_domain {
+        let report = browser_cookies::clear_domain(
+            &pool_path,
+            parts_dir.as_deref(),
+            domain,
+            browser_cookies::now_chrome_utc_us(),
+        )?;
+        return Ok(json!({
+            "schema_version": 1,
+            "cleared": true,
+            "result": report
+        }));
+    }
+
+    let Some(dir) = parts_dir else {
+        return Err("Cannot resolve Antigravity Partitions directory".to_string());
+    };
+    let report = browser_cookies::sync_partitions_with_pool(
+        &pool_path,
+        &dir,
+        browser_cookies::now_chrome_utc_us(),
+    );
+    Ok(json!({
+        "schema_version": 1,
+        "synced": true,
+        "cookie_sync": report
     }))
 }
 
@@ -578,7 +682,7 @@ async fn main() {
                     "schema_version": 1,
                     "name": "agy-switch",
                     "version": VERSION,
-                    "capabilities": ["sync", "add", "delete", "refresh", "switch"]
+                    "capabilities": ["sync", "add", "delete", "refresh", "switch", "sync-cookies"]
                 }));
             } else {
                 println!("agy-switch {VERSION}");
@@ -617,6 +721,8 @@ async fn main() {
         ["switch", sel, "--target", target] if matches!(*target, "app" | "agy" | "ide") => {
             cmd_switch(&root, sel, target, worker_flag).await
         }
+        ["sync-cookies"] => cmd_sync_cookies(&root, None),
+        ["sync-cookies", "--clear-domain", domain] => cmd_sync_cookies(&root, Some(domain)),
         _ => Err("Invalid command or arguments. Run agy-switch --help.".to_string()),
     };
 

@@ -37,6 +37,17 @@ function stripModelParenSuffixes(raw) {
   return name;
 }
 
+function canonicalizeModelName(name) {
+  const s = String(name || '').trim();
+  if (!s) return '';
+  if (/^Gemini\s+(?:4\s+)?Helium$/i.test(s)) return 'Gemini Helium';
+  if (/^Gemini\s+(?:4\s+)?Neon$/i.test(s)) return 'Gemini 4 Neon';
+  if (/^Gemini\s+(?:4\s+)?Hydrogen$/i.test(s)) return 'Gemini 4 Hydrogen';
+  if (/^Gemini\s+(?:4\s+)?Argon$/i.test(s)) return 'Gemini 4 Argon';
+  if (/^Gemini\s+(?:4\s+)?Carbon$/i.test(s)) return 'Gemini 4 Carbon';
+  return s;
+}
+
 function normalizeModelSlug(raw) {
   let s = stripModelParenSuffixes(raw);
   if (!s || isHexOrUuid(s)) return '';
@@ -57,7 +68,7 @@ function normalizeModelSlug(raw) {
     if (/^\d/.test(w)) return w;
     return w.charAt(0).toUpperCase() + w.slice(1);
   });
-  return parts.join(' ').trim();
+  return canonicalizeModelName(parts.join(' ').trim());
 }
 
 function normalizeModelName(rawDisplay, rawInternal) {
@@ -72,18 +83,18 @@ function normalizeModelName(rawDisplay, rawInternal) {
     );
     if (looksLikeSlug) {
       const slugRes = normalizeModelSlug(name);
-      if (slugRes) return slugRes;
+      if (slugRes) return canonicalizeModelName(slugRes);
     }
     name = name.replace(/^(?:[a-z0-9._-]+\/)+/i, '').replace(/@[^\s()]*$/, '').trim();
     if (/^Orchestrator\s*\(([^)]+)\)$/i.test(name)) {
       name = 'Gemini 4 ' + name.match(/^Orchestrator\s*\(([^)]+)\)$/i)[1].trim();
     }
-    if (name && !isHexOrUuid(name)) return name;
+    if (name && !isHexOrUuid(name)) return canonicalizeModelName(name);
   }
   const intern = String(rawInternal || '').trim();
   if (intern && !isHexOrUuid(intern)) {
     const res = normalizeModelSlug(intern);
-    if (res) return res;
+    if (res) return canonicalizeModelName(res);
   }
   return '';
 }
@@ -466,14 +477,15 @@ if (!targetModels || typeof targetModels !== 'object') return;
 if (srcModels && typeof srcModels === 'object' && Object.keys(srcModels).length > 0) {
 for (const [mName, mVal] of Object.entries(srcModels)) {
 if (!mVal || typeof mVal !== 'object') continue;
-if (!targetModels[mName]) {
-targetModels[mName] = { in: 0, cache: 0, out: 0, total: 0, steps: 0 };
+const canonName = canonicalizeModelName(mName) || mName;
+if (!targetModels[canonName]) {
+targetModels[canonName] = { in: 0, cache: 0, out: 0, total: 0, steps: 0 };
 }
-targetModels[mName].in += Number(mVal.in) || 0;
-targetModels[mName].cache += Number(mVal.cache) || 0;
-targetModels[mName].out += Number(mVal.out) || 0;
-targetModels[mName].total += Number(mVal.total) || 0;
-targetModels[mName].steps += Number(mVal.steps) || 0;
+targetModels[canonName].in += Number(mVal.in) || 0;
+targetModels[canonName].cache += Number(mVal.cache) || 0;
+targetModels[canonName].out += Number(mVal.out) || 0;
+targetModels[canonName].total += Number(mVal.total) || 0;
+targetModels[canonName].steps += Number(mVal.steps) || 0;
 }
 } else if (fallbackTotalObj && (Number(fallbackTotalObj.total) || 0) > 0) {
 const fbName = '其他模型';
@@ -761,6 +773,7 @@ days: {},
 const childProcessTelemetry = require('child_process');
 const SWITCH_ACCOUNT_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
 const SWITCH_CLI_CONFIG_FILE = 'telemetry-switch-cli.json';
+const SWITCH_STATUS_CACHE_FILE = 'telemetry-accounts-status.json';
 let accountsRefreshInFlight = null;
 let accountsSyncInFlight = null;
 let accountsSwitchInFlight = false;
@@ -1245,8 +1258,182 @@ function sanitizeAccountView(raw) {
     isForbidden: Boolean(q && q.is_forbidden),
     lastUsed: Number(raw.last_used) || 0,
     lastUpdated: Number(q && q.last_updated) || 0,
+    refreshStatus: '',
+    refreshError: '',
     quota: extractAccountQuotaSummary(q),
   };
+}
+
+function classifyRefreshFailure(detail) {
+  if (!detail || typeof detail !== 'object' || detail.ok === true) {
+    return null;
+  }
+  const reason = sanitizeSafeText(detail.reason, 80).toLowerCase();
+  if (reason === 'disabled') {
+    return null;
+  }
+  const rawErr = sanitizeSafeText(detail.error || detail.reason || '', 240);
+  if (/invalid_grant|invalid_rapt|token\s+has\s+been\s+expired|revoked|account\s+has\s+been\s+deleted|http\s*401|unauthorized|unauthenticated/i.test(rawErr)) {
+    return { status: 'expired', message: '登录凭证已失效，请重新授权或移除' };
+  }
+  if (/429|rate|too\s+many/i.test(rawErr)) {
+    return { status: 'failed', message: '请求过于频繁，请稍后重试' };
+  }
+  if (/network|timeout|timed\s+out|connect|dns|proxy|eof|reset/i.test(rawErr)) {
+    return { status: 'failed', message: '网络请求失败，请检查代理后重试' };
+  }
+  return { status: 'failed', message: '上次额度刷新失败，请稍后重试' };
+}
+
+function readAccountStatusCache(homeDir) {
+  const out = {};
+  try {
+    const cachePath = pathTelemetry.join(homeDir, '.gemini', SWITCH_STATUS_CACHE_FILE);
+    if (!fsTelemetry.existsSync(cachePath)) {
+      return out;
+    }
+    const parsed = JSON.parse(stripBom(fsTelemetry.readFileSync(cachePath, 'utf-8')));
+    const map = parsed && typeof parsed === 'object' && parsed.accounts && typeof parsed.accounts === 'object'
+      ? parsed.accounts
+      : null;
+    if (!map) {
+      return out;
+    }
+    for (const [id, entry] of Object.entries(map)) {
+      if (!SWITCH_ACCOUNT_ID_RE.test(id) || !entry || typeof entry !== 'object') {
+        continue;
+      }
+      const st = entry.status === 'expired' || entry.status === 'failed' ? entry.status : '';
+      if (!st) {
+        continue;
+      }
+      out[id] = {
+        status: st,
+        message: sanitizeSafeText(entry.message, 120),
+        updatedAt: Number(entry.updatedAt) || 0,
+      };
+    }
+  } catch {}
+  return out;
+}
+
+async function writeAccountStatusCache(homeDir, statusMap) {
+  try {
+    const cachePath = pathTelemetry.join(homeDir, '.gemini', SWITCH_STATUS_CACHE_FILE);
+    await atomicWriteFileAsync(cachePath, JSON.stringify({ version: 1, accounts: statusMap || {} }));
+  } catch {}
+}
+
+function applyAccountStatusesToList(accounts, homeDir, preloadedMap, persistOnPrune = true) {
+  const statusMap = preloadedMap ? { ...preloadedMap } : readAccountStatusCache(homeDir);
+  const validIds = new Set();
+  let dirty = false;
+  for (const a of accounts) {
+    if (!a || !a.id) continue;
+    validIds.add(a.id);
+    const entry = statusMap[a.id];
+    if (!entry) {
+      a.refreshStatus = '';
+      a.refreshError = '';
+      continue;
+    }
+    if (a.disabled || (Number(a.lastUpdated) > 0 && Number(entry.updatedAt) > 0 && Number(a.lastUpdated) > Number(entry.updatedAt))) {
+      delete statusMap[a.id];
+      dirty = true;
+      a.refreshStatus = '';
+      a.refreshError = '';
+    } else {
+      a.refreshStatus = entry.status;
+      a.refreshError = entry.message;
+    }
+  }
+  for (const id of Object.keys(statusMap)) {
+    if (!validIds.has(id)) {
+      delete statusMap[id];
+      dirty = true;
+    }
+  }
+  if (dirty && persistOnPrune) {
+    void writeAccountStatusCache(homeDir, statusMap);
+  }
+  return { statusMap, dirty };
+}
+
+async function clearAccountStatusEntries(homeDir, idsOrEmails, accounts) {
+  const targets = (Array.isArray(idsOrEmails) ? idsOrEmails : [idsOrEmails])
+    .map((v) => String(v || '').trim())
+    .filter(Boolean);
+  if (targets.length === 0) {
+    return;
+  }
+  const statusMap = readAccountStatusCache(homeDir);
+  let dirty = false;
+  for (const key of targets) {
+    if (statusMap[key]) {
+      delete statusMap[key];
+      dirty = true;
+    }
+    const lower = key.toLowerCase();
+    for (const a of accounts || []) {
+      if (a && a.id && a.email && a.email.toLowerCase() === lower && statusMap[a.id]) {
+        delete statusMap[a.id];
+        dirty = true;
+      }
+    }
+  }
+  if (dirty) {
+    await writeAccountStatusCache(homeDir, statusMap);
+  }
+}
+
+async function updateAccountStatusesFromRefresh(refreshDetails, accounts, homeDir) {
+  const statusMap = readAccountStatusCache(homeDir);
+  const byId = new Map();
+  const byEmail = new Map();
+  for (const a of accounts || []) {
+    if (!a || !a.id) continue;
+    byId.set(a.id, a);
+    if (a.email) {
+      byEmail.set(a.email.toLowerCase(), a);
+    }
+  }
+  const nowSec = Math.floor(Date.now() / 1000);
+  const failedEmails = [];
+  let dirty = false;
+  for (const d of Array.isArray(refreshDetails) ? refreshDetails : []) {
+    if (!d || typeof d !== 'object') continue;
+    const rawId = typeof d.id === 'string' ? d.id.trim() : '';
+    const rawEmail = sanitizeSafeText(d.email, 160);
+    const acc = (rawId && byId.get(rawId)) || (rawEmail && byEmail.get(rawEmail.toLowerCase())) || null;
+    const targetId = acc ? acc.id : (SWITCH_ACCOUNT_ID_RE.test(rawId) ? rawId : '');
+    if (d.ok === true) {
+      if (targetId && statusMap[targetId]) {
+        delete statusMap[targetId];
+        dirty = true;
+      }
+    } else if (d.ok === false) {
+      const classified = classifyRefreshFailure(d);
+      if (classified) {
+        if (targetId) {
+          statusMap[targetId] = {
+            status: classified.status,
+            message: classified.message,
+            updatedAt: Math.max(nowSec, Number(acc && acc.lastUpdated) || 0),
+          };
+          dirty = true;
+        }
+        const label = sanitizeSafeText((acc && acc.email) || rawEmail, 160);
+        if (label && !failedEmails.includes(label)) {
+          failedEmails.push(label);
+        }
+      }
+    }
+  }
+  const applied = applyAccountStatusesToList(accounts || [], homeDir, statusMap, false);
+  if (dirty || applied.dirty) {
+    await writeAccountStatusCache(homeDir, applied.statusMap);
+  }
+  return failedEmails;
 }
 
 async function fetchSanitizedAccountsList(cliPath) {
@@ -1272,6 +1459,7 @@ async function fetchSanitizedAccountsList(cliPath) {
     accounts.push(clean);
   }
   accounts.sort((a, b) => Number(Boolean(b.isCurrent)) - Number(Boolean(a.isCurrent)));
+  applyAccountStatusesToList(accounts, osTelemetry.homedir());
   return {
     available: true,
     accounts,
@@ -1394,6 +1582,11 @@ electronMain.handle('telemetry:accounts-refresh', async (event) => {
           error: refreshRes.error || listRes.error,
         };
       }
+      const failedEmails = await updateAccountStatusesFromRefresh(
+        refreshRes.data && refreshRes.data.details,
+        listRes.accounts,
+        osTelemetry.homedir()
+      );
       return {
         ...listRes,
         refreshed: true,
@@ -1401,6 +1594,7 @@ electronMain.handle('telemetry:accounts-refresh', async (event) => {
           total: Number(refreshRes.data && refreshRes.data.total) || listRes.accounts.length,
           success: Number(refreshRes.data && refreshRes.data.success) || 0,
           failed: Number(refreshRes.data && refreshRes.data.failed) || 0,
+          failedEmails: failedEmails.slice(0, 20),
         },
         error: listRes.error,
       };
@@ -1885,8 +2079,16 @@ function startSilentAddSession(cliPath, baselineIds, useNativeAdd) {
       if (session.state === 'done' || session.state === 'finalizing' || session.state === 'cancelled') return;
       session.state = 'finalizing';
       terminateAddSession(session);
+      const homeDir = osTelemetry.homedir();
+      if (evt.account_id) {
+        await clearAccountStatusEntries(homeDir, [evt.account_id]);
+      }
       const listRes = await fetchSanitizedAccountsList(cliPath);
       const nextAccounts = Array.isArray(listRes.accounts) ? listRes.accounts : [];
+      if (evt.email) {
+        await clearAccountStatusEntries(homeDir, [evt.email], nextAccounts);
+        applyAccountStatusesToList(nextAccounts, homeDir, null, false);
+      }
       const addedObj = nextAccounts.find((a) => a && !session.baselineIds.has(a.id)) || null;
       session.accounts = nextAccounts;
       session.currentId = listRes.currentId || null;
@@ -2151,6 +2353,7 @@ electronMain.handle('telemetry:accounts-delete', async (event, accountId) => {
     } finally {
       accountsDeleteInFlight = false;
     }
+    await clearAccountStatusEntries(osTelemetry.homedir(), [cleanId]);
     const listRes = await fetchSanitizedAccountsList(cliPath);
     return {
       ok: true,

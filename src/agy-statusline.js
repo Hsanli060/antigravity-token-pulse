@@ -194,6 +194,17 @@ function stripModelParenSuffixes(raw) {
   return name;
 }
 
+function canonicalizeModelName(name) {
+  const s = String(name || '').trim();
+  if (!s) return '';
+  if (/^Gemini\s+(?:4\s+)?Helium$/i.test(s)) return 'Gemini Helium';
+  if (/^Gemini\s+(?:4\s+)?Neon$/i.test(s)) return 'Gemini 4 Neon';
+  if (/^Gemini\s+(?:4\s+)?Hydrogen$/i.test(s)) return 'Gemini 4 Hydrogen';
+  if (/^Gemini\s+(?:4\s+)?Argon$/i.test(s)) return 'Gemini 4 Argon';
+  if (/^Gemini\s+(?:4\s+)?Carbon$/i.test(s)) return 'Gemini 4 Carbon';
+  return s;
+}
+
 function normalizeModelSlug(raw) {
   let s = stripModelParenSuffixes(raw);
   if (!s || isHexOrUuid(s)) return '';
@@ -214,7 +225,7 @@ function normalizeModelSlug(raw) {
     if (/^\d/.test(w)) return w;
     return w.charAt(0).toUpperCase() + w.slice(1);
   });
-  return parts.join(' ').trim();
+  return canonicalizeModelName(parts.join(' ').trim());
 }
 
 function normalizeModelName(rawDisplay, rawInternal) {
@@ -229,18 +240,18 @@ function normalizeModelName(rawDisplay, rawInternal) {
     );
     if (looksLikeSlug) {
       const slugRes = normalizeModelSlug(name);
-      if (slugRes) return slugRes;
+      if (slugRes) return canonicalizeModelName(slugRes);
     }
     name = name.replace(/^(?:[a-z0-9._-]+\/)+/i, '').replace(/@[^\s()]*$/, '').trim();
     if (/^Orchestrator\s*\(([^)]+)\)$/i.test(name)) {
       name = 'Gemini 4 ' + name.match(/^Orchestrator\s*\(([^)]+)\)$/i)[1].trim();
     }
-    if (name && !isHexOrUuid(name)) return name;
+    if (name && !isHexOrUuid(name)) return canonicalizeModelName(name);
   }
   const intern = String(rawInternal || '').trim();
   if (intern && !isHexOrUuid(intern)) {
     const res = normalizeModelSlug(intern);
-    if (res) return res;
+    if (res) return canonicalizeModelName(res);
   }
   return '';
 }

@@ -12,6 +12,7 @@ const ACCOUNTS_INDEX: &str = "accounts.json";
 const ACCOUNTS_DIR: &str = "accounts";
 const IDENTITY_CACHE_FILE: &str = "live-identity-cache.json";
 const OAUTH_CLIENT_CACHE_FILE: &str = "oauth-client.json";
+const OAUTH_UNIFIED_CLIENT_CACHE_FILE: &str = "oauth-client-unified.json";
 
 pub fn home_dir() -> Result<PathBuf, String> {
     if let Some(p) = std::env::var_os("USERPROFILE").filter(|s| !s.is_empty()) {
@@ -366,8 +367,8 @@ struct OAuthClientCacheFile {
     client_secret: String,
 }
 
-pub fn load_oauth_client_cache(root: &Path) -> Option<(String, String)> {
-    let path = root.join(OAUTH_CLIENT_CACHE_FILE);
+fn load_oauth_client_cache_file(root: &Path, filename: &str) -> Option<(String, String)> {
+    let path = root.join(filename);
     let raw = fs::read(&path).ok()?;
     let text = sanitize_json_bytes(&raw);
     let parsed = serde_json::from_str::<OAuthClientCacheFile>(&text).ok()?;
@@ -379,17 +380,42 @@ pub fn load_oauth_client_cache(root: &Path) -> Option<(String, String)> {
         return None;
     }
     if cfg!(windows) && (!id_prot || !sec_prot) {
-        let _ = save_oauth_client_cache(root, &id, &sec);
+        let _ = save_oauth_client_cache_file(root, filename, &id, &sec);
     }
     Some((id, sec))
 }
 
-pub fn save_oauth_client_cache(root: &Path, client_id: &str, client_secret: &str) -> Result<(), String> {
+fn save_oauth_client_cache_file(
+    root: &Path,
+    filename: &str,
+    client_id: &str,
+    client_secret: &str,
+) -> Result<(), String> {
     let entry = OAuthClientCacheFile {
         client_id: dpapi::protect_string(client_id.trim())?,
         client_secret: dpapi::protect_string(client_secret.trim())?,
     };
     let text = serde_json::to_string_pretty(&entry)
         .map_err(|e| format!("Serialize oauth client cache failed: {e}"))?;
-    write_atomic(&root.join(OAUTH_CLIENT_CACHE_FILE), text.as_bytes())
+    write_atomic(&root.join(filename), text.as_bytes())
+}
+
+pub fn load_oauth_client_cache(root: &Path) -> Option<(String, String)> {
+    load_oauth_client_cache_file(root, OAUTH_CLIENT_CACHE_FILE)
+}
+
+pub fn save_oauth_client_cache(root: &Path, client_id: &str, client_secret: &str) -> Result<(), String> {
+    save_oauth_client_cache_file(root, OAUTH_CLIENT_CACHE_FILE, client_id, client_secret)
+}
+
+pub fn load_unified_oauth_client_cache(root: &Path) -> Option<(String, String)> {
+    load_oauth_client_cache_file(root, OAUTH_UNIFIED_CLIENT_CACHE_FILE)
+}
+
+pub fn save_unified_oauth_client_cache(
+    root: &Path,
+    client_id: &str,
+    client_secret: &str,
+) -> Result<(), String> {
+    save_oauth_client_cache_file(root, OAUTH_UNIFIED_CLIENT_CACHE_FILE, client_id, client_secret)
 }

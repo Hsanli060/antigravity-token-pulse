@@ -675,6 +675,8 @@ async function runTests() {
     assert(combined.includes('data-action="acct-delete"'));
     assert(combined.includes('data-action="acct-delete-confirm"'));
     assert(combined.includes('data-action="acct-cancel"'));
+    assert(combined.includes('>已失效</span>'));
+    assert(combined.includes('>刷新失败</span>'));
     // Verify compact 1-line summary bar + 2-column grid + dynamic pool rows + animated SVG ring & bar classes
     assert(combined.includes('agy-ta-acct-summary-bar'));
     assert(combined.includes('grid-template-columns: repeat(2, minmax(0, 1fr));'));
@@ -1081,6 +1083,196 @@ async function runTests() {
       assert.strictEqual(delRes.deletedId, 'acct_backup_02');
       assert.strictEqual(delRes.accounts.length, 1);
       assert.deepStrictEqual(execArgs, ['delete acct_backup_02 --json', 'accounts list --json']);
+    } finally {
+      removeDirSafe(tmpHome);
+    }
+  });
+
+  await runCase('13. Per-account refresh failure status (expired/failed) persists across list calls and clears on recovery', async () => {
+    const tmpHome = createTempDir('agy-tp-status-');
+    const fakeCli = path.join(tmpHome, process.platform === 'win32' ? 'agy-switch.exe' : 'agy-switch');
+    fs.writeFileSync(fakeCli, 'dummy');
+    try {
+      let phase = 1;
+      const handlers = loadIpcBlockSandbox({
+        homeDir: tmpHome,
+        envOverrides: { ANTIGRAVITY_SWITCH_CLI: fakeCli, PATH: '' },
+        execFileImpl: (_file, args, _opts, cb) => {
+          if (args[0] === '--version') {
+            cb(null, JSON.stringify({ name: 'agy-switch', version: '4.10.19-lite', capabilities: ['sync', 'add', 'delete', 'refresh', 'switch'] }), '');
+            return;
+          }
+          if (args[0] === 'refresh') {
+            if (phase === 1) {
+              cb(null, JSON.stringify({
+                schema_version: 1,
+                total: 3,
+                success: 1,
+                failed: 2,
+                details: [
+                  { id: 'acct_main_01', email: 'alpha@example.com', ok: false, error: 'Quota network error: timed out' },
+                  { id: 'acct_backup_02', email: 'beta@example.com', ok: false, error: 'Token refresh HTTP 400: {"error":"invalid_grant","error_description":"Token has been expired or revoked."}' },
+                  { id: 'acct_disabled_03', email: 'disabled@example.com', ok: false, reason: 'disabled' },
+                ],
+              }), '');
+            } else {
+              cb(null, JSON.stringify({
+                schema_version: 1,
+                total: 3,
+                success: 2,
+                failed: 1,
+                details: [
+                  { id: 'acct_main_01', email: 'alpha@example.com', ok: true },
+                  { id: 'acct_backup_02', email: 'beta@example.com', ok: true },
+                  { id: 'acct_disabled_03', email: 'disabled@example.com', ok: false, reason: 'disabled' },
+                ],
+              }), '');
+            }
+            return;
+          }
+          cb(null, JSON.stringify(SAMPLE_LIST_PAYLOAD), '');
+        },
+        spawnImpl: () => { throw new Error('unexpected spawn'); },
+      });
+
+      // Phase 1: refresh marks beta as expired and alpha as failed (disabled stays empty), with failedEmails populated
+      const r1 = await handlers.get('telemetry:accounts-refresh')(TRUSTED_EVENT);
+      assert.strictEqual(r1.refreshed, true);
+      assert.deepStrictEqual(Array.from(r1.refreshSummary.failedEmails), ['alpha@example.com', 'beta@example.com']);
+      const a1 = r1.accounts.find((x) => x.id === 'acct_main_01');
+      const b1 = r1.accounts.find((x) => x.id === 'acct_backup_02');
+      const c1 = r1.accounts.find((x) => x.id === 'acct_disabled_03');
+      assert.strictEqual(a1.refreshStatus, 'failed');
+      assert.strictEqual(b1.refreshStatus, 'expired');
+      assert.strictEqual(c1.refreshStatus, '');
+      // Ensure raw OAuth payload string is not leaked to renderer
+      assert(!b1.refreshError.includes('invalid_grant'));
+
+      // Re-opening list persists the expired/failed statuses from ~/.gemini/telemetry-accounts-status.json
+      const listAfter = await handlers.get('telemetry:accounts-list')(TRUSTED_EVENT);
+      assert.strictEqual(listAfter.accounts.find((x) => x.id === 'acct_main_01').refreshStatus, 'failed');
+      assert.strictEqual(listAfter.accounts.find((x) => x.id === 'acct_backup_02').refreshStatus, 'expired');
+
+      // Phase 2: successful refresh automatically clears both statuses
+      phase = 2;
+      const r2 = await handlers.get('telemetry:accounts-refresh')(TRUSTED_EVENT);
+      assert.strictEqual(r2.accounts.find((x) => x.id === 'acct_main_01').refreshStatus, '');
+      assert.strictEqual(r2.accounts.find((x) => x.id === 'acct_backup_02').refreshStatus, '');
+      assert.deepStrictEqual(Array.from(r2.refreshSummary.failedEmails), []);
+    } finally {
+      removeDirSafe(tmpHome);
+    }
+  });
+
+  await runCase('Gemini 4/unnumbered model names canonicalize consistently across desktop IPC and CLI', async () => {
+    const tmpHome = createTempDir('agy-tp-helium-');
+    try {
+      const geminiDir = path.join(tmpHome, '.gemini');
+      const convId = 'conv-helium-slug-only';
+      const convDir = path.join(geminiDir, 'antigravity', 'conversations');
+      const logDir = path.join(geminiDir, 'antigravity', 'brain', convId, '.system_generated', 'logs');
+      fs.mkdirSync(convDir, { recursive: true });
+      fs.mkdirSync(logDir, { recursive: true });
+
+      // Legacy cache entry mixing numbered and unnumbered Gemini model names
+      const now = new Date();
+      const todayKey = new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+      fs.writeFileSync(path.join(geminiDir, 'telemetry-activity-cache.json'), JSON.stringify({
+        version: 4,
+        conversations: {
+          'desktop:legacy-gemini': {
+            mtimeMs: 1,
+            size: 1,
+            dbSize: 0,
+            source: 'desktop',
+            daily: {
+              [todayKey]: {
+                in: 600,
+                cache: 1400,
+                out: 100,
+                total: 2100,
+                steps: 7,
+                models: {
+                  'Gemini Helium': { in: 100, cache: 400, out: 20, total: 520, steps: 1 },
+                  'Gemini 4 Helium': { in: 200, cache: 300, out: 30, total: 530, steps: 2 },
+                  'Gemini Neon': { in: 50, cache: 100, out: 10, total: 160, steps: 1 },
+                  'Gemini 4 Neon': { in: 100, cache: 200, out: 15, total: 315, steps: 1 },
+                  'Gemini Hydrogen': { in: 60, cache: 150, out: 10, total: 220, steps: 1 },
+                  'Gemini 4 Hydrogen': { in: 90, cache: 250, out: 15, total: 355, steps: 1 },
+                },
+              },
+            },
+          },
+        },
+      }));
+
+      // Synthetic conversation DB containing only internal slug "gemini-4-helium" (display name omitted)
+      const slug = Buffer.from('gemini-4-helium', 'utf8');
+      const dbBuf = Buffer.concat([
+        Buffer.from([0x9a, 0x01, slug.length]),
+        slug,
+        Buffer.from('\x0flast_step_index\x12\x011', 'latin1'),
+      ]);
+      fs.writeFileSync(path.join(convDir, `${convId}.db`), dbBuf);
+      fs.writeFileSync(path.join(logDir, 'transcript.jsonl'), JSON.stringify({
+        type: 'PLANNER_RESPONSE',
+        step_index: 1,
+        created_at: now.toISOString(),
+        input_tokens: 40,
+        cache_read_tokens: 60,
+        output_tokens: 10,
+      }) + '\n');
+
+      const handlers = loadIpcBlockSandbox({
+        homeDir: tmpHome,
+        envOverrides: { ANTIGRAVITY_CLI_HOME: path.join(tmpHome, '.gemini', 'antigravity-cli') },
+        execFileImpl: () => { throw new Error('unexpected execFile'); },
+        spawnImpl: () => { throw new Error('unexpected spawn'); },
+      });
+      const stats = await handlers.get('telemetry:get-activity-stats')(TRUSTED_EVENT);
+      assert.strictEqual(stats.allTime.models['Gemini 4 Helium'], undefined);
+      assert.strictEqual(stats.allTime.models['Gemini Neon'], undefined);
+      assert.strictEqual(stats.allTime.models['Gemini Hydrogen'], undefined);
+      assert.deepStrictEqual(
+        JSON.parse(JSON.stringify(stats.allTime.models['Gemini Helium'])),
+        { in: 340, cache: 760, out: 60, total: 1160, steps: 4 }
+      );
+      assert.deepStrictEqual(
+        JSON.parse(JSON.stringify(stats.allTime.models['Gemini 4 Neon'])),
+        { in: 150, cache: 300, out: 25, total: 475, steps: 2 }
+      );
+      assert.deepStrictEqual(
+        JSON.parse(JSON.stringify(stats.allTime.models['Gemini 4 Hydrogen'])),
+        { in: 150, cache: 400, out: 25, total: 575, steps: 2 }
+      );
+
+      // Verify CLI statusline script normalizes display, slug, and Orchestrator forms identically
+      const cliCode = readSrc('agy-statusline.js').replace(/\nif \(process\.stdin\.isTTY\)[\s\S]*$/, '');
+      const cliCtx = vm.createContext({
+        require,
+        process,
+        Buffer,
+        Date,
+        Math,
+        JSON,
+        Number,
+        String,
+        Array,
+        Object,
+        RegExp,
+      });
+      new vm.Script(cliCode, { filename: 'src/agy-statusline.js' }).runInContext(cliCtx);
+      assert.strictEqual(cliCtx.normalizeModelName('Gemini Helium (XHigh)', 'gemini-4-helium'), 'Gemini Helium');
+      assert.strictEqual(cliCtx.normalizeModelName('', 'gemini-4-helium'), 'Gemini Helium');
+      assert.strictEqual(cliCtx.normalizeModelName('Orchestrator (Helium)', ''), 'Gemini Helium');
+      assert.strictEqual(cliCtx.normalizeModelSlug('gemini-4-helium'), 'Gemini Helium');
+      assert.strictEqual(cliCtx.normalizeModelName('Gemini Neon (XHigh)', 'gemini-4-neon'), 'Gemini 4 Neon');
+      assert.strictEqual(cliCtx.normalizeModelName('', 'gemini-4-neon'), 'Gemini 4 Neon');
+      assert.strictEqual(cliCtx.normalizeModelSlug('gemini-neon-xhigh'), 'Gemini 4 Neon');
+      assert.strictEqual(cliCtx.normalizeModelName('Gemini Hydrogen (High)', 'gemini-4-hydrogen-tiered-high'), 'Gemini 4 Hydrogen');
+      assert.strictEqual(cliCtx.normalizeModelName('', 'gemini-4-hydrogen-tiered-high'), 'Gemini 4 Hydrogen');
+      assert.strictEqual(cliCtx.normalizeModelName('Gemini Argon (High)', ''), 'Gemini 4 Argon');
+      assert.strictEqual(cliCtx.normalizeModelName('Gemini Carbon (High)', ''), 'Gemini 4 Carbon');
     } finally {
       removeDirSafe(tmpHome);
     }

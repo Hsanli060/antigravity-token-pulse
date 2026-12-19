@@ -1210,7 +1210,7 @@ return;
 const listSig = `${accountsSwitchingId || ''}|${accountsDeletingId || ''}|${accountsPendingConfirmId || ''}|${accountsPendingConfirmType || ''}|${accountsCurrentId || ''}|` + orderedAccounts.map((a) => {
 const grps = resolveDynamicQuotaGroups(a.quota);
 const gSig = grps.map((gr) => `${gr.shortName}:${(gr.buckets || []).map((b) => `${b.window}=${b.pct}:${b.consumed ? 1 : 0}@${b.resetTime || ''}`).join(',')}`).join('/');
-return `${a.id}:${a.email || ''}:${a.label || ''}:${a.plan || ''}:${a.isCurrent ? 1 : 0}:${a.disabled ? 1 : 0}:${a.validationBlocked ? 1 : 0}:${a.isForbidden ? 1 : 0}:${gSig}`;
+return `${a.id}:${a.email || ''}:${a.label || ''}:${a.plan || ''}:${a.isCurrent ? 1 : 0}:${a.disabled ? 1 : 0}:${a.validationBlocked ? 1 : 0}:${a.isForbidden ? 1 : 0}:${a.refreshStatus || ''}:${gSig}`;
 }).join(';');
 if (listSig === accountsRenderedListSignature && listEl.childElementCount > 0) {
 return;
@@ -1237,6 +1237,8 @@ const statusTags = [
 acct.disabled ? `<span class="agy-ta-tag agy-ta-acct-tag-danger">已禁用</span>` : '',
 acct.validationBlocked ? `<span class="agy-ta-tag agy-ta-acct-tag-warn">需验证</span>` : '',
 acct.isForbidden ? `<span class="agy-ta-tag agy-ta-acct-tag-danger">受限</span>` : '',
+acct.refreshStatus === 'expired' ? `<span class="agy-ta-tag agy-ta-acct-tag-danger" title="${escHtml(acct.refreshError || '登录凭证已失效，请重新授权或移除')}">已失效</span>` : '',
+acct.refreshStatus === 'failed' ? `<span class="agy-ta-tag agy-ta-acct-tag-warn" title="${escHtml(acct.refreshError || '上次额度刷新失败，请稍后重试')}">刷新失败</span>` : '',
 ].filter(Boolean).join('');
 const deleteTriggerHtml = `<button type="button" class="agy-ta-acct-btn agy-ta-acct-btn-ghost-danger" data-action="acct-delete" data-account-id="${escHtml(acct.id)}" title="从 agy-switch 本地列表中移除该账号"${anyBusy ? ' disabled' : ''}>删除</button>`;
 let actionHtml = '';
@@ -1375,8 +1377,8 @@ if (Array.isArray(res.capabilities)) {
 accountsCanSync = res.capabilities.includes('sync');
 }
 const nextAccounts = Array.isArray(res.accounts) ? res.accounts : [];
-const prevIdsKey = accountsList.map((a) => `${a.id}:${a.lastUpdated}:${a.isCurrent}`).join('|');
-const nextIdsKey = nextAccounts.map((a) => `${a.id}:${a.lastUpdated}:${a.isCurrent}`).join('|');
+const prevIdsKey = accountsList.map((a) => `${a.id}:${a.lastUpdated}:${a.isCurrent}:${a.refreshStatus || ''}`).join('|');
+const nextIdsKey = nextAccounts.map((a) => `${a.id}:${a.lastUpdated}:${a.isCurrent}:${a.refreshStatus || ''}`).join('|');
 if (watchOnly && prevIdsKey === nextIdsKey) {
 return;
 }
@@ -1392,7 +1394,11 @@ if (forceRemote && res.refreshed && res.refreshSummary) {
 const s = res.refreshSummary;
 const failedCount = Number(s.failed) || 0;
 if (failedCount > 0 && !accountsErrorMsg) {
-accountsErrorMsg = `部分账号额度刷新失败（${failedCount}/${Number(s.total) || accountsList.length} 个失败）`;
+const failedEmails = Array.isArray(s.failedEmails) ? s.failedEmails.filter(Boolean) : [];
+const failedSuffix = failedEmails.length > 0
+? `：${failedEmails.slice(0, 2).join('、')}${failedEmails.length > 2 ? ' 等' : ''}`
+: '';
+accountsErrorMsg = `部分账号额度刷新失败（${failedCount}/${Number(s.total) || accountsList.length} 个失败${failedSuffix}）`;
 }
 }
 renderActivityModalData();

@@ -18,8 +18,10 @@ const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 const USERINFO_URL: &str = "https://www.googleapis.com/oauth2/v2/userinfo";
 const AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 pub const TOKEN_REFRESH_SKEW_SECONDS: i64 = 300;
+pub const OAUTH_CLIENT_KEY_UNIFIED: &str = "unified";
 
 static OAUTH_CLIENT_MEM: OnceLock<(String, String)> = OnceLock::new();
+static OAUTH_UNIFIED_CLIENT_MEM: OnceLock<(String, String)> = OnceLock::new();
 
 fn decode_jwt_aud(id_token: &str) -> Option<String> {
     let payload_b64 = id_token.split('.').nth(1)?;
@@ -208,29 +210,43 @@ async fn verify_client_pair(
     }
 }
 
-pub async fn resolve_oauth_client(
+pub async fn resolve_oauth_client_for_key(
     root: &Path,
+    client_key: Option<&str>,
     hint_id_token: Option<&str>,
     hint_refresh_token: Option<&str>,
 ) -> Result<(String, String), String> {
-    if let Some(pair) = OAUTH_CLIENT_MEM.get() {
+    let want_unified = client_key == Some(OAUTH_CLIENT_KEY_UNIFIED);
+    let mem_slot = if want_unified {
+        &OAUTH_UNIFIED_CLIENT_MEM
+    } else {
+        &OAUTH_CLIENT_MEM
+    };
+    if let Some(pair) = mem_slot.get() {
         return Ok(pair.clone());
     }
-    // 1. Explicit environment variable override
-    if let (Ok(env_id), Ok(env_sec)) = (
-        std::env::var("AGY_SWITCH_OAUTH_CLIENT_ID"),
-        std::env::var("AGY_SWITCH_OAUTH_CLIENT_SECRET"),
-    ) {
-        let id = env_id.trim().to_string();
-        let sec = env_sec.trim().to_string();
-        if !id.is_empty() && !sec.is_empty() {
-            let _ = OAUTH_CLIENT_MEM.set((id.clone(), sec.clone()));
-            return Ok((id, sec));
+    // 1. Explicit environment variable override (legacy slot only unless explicitly unified)
+    if !want_unified {
+        if let (Ok(env_id), Ok(env_sec)) = (
+            std::env::var("AGY_SWITCH_OAUTH_CLIENT_ID"),
+            std::env::var("AGY_SWITCH_OAUTH_CLIENT_SECRET"),
+        ) {
+            let id = env_id.trim().to_string();
+            let sec = env_sec.trim().to_string();
+            if !id.is_empty() && !sec.is_empty() {
+                let _ = mem_slot.set((id.clone(), sec.clone()));
+                return Ok((id, sec));
+            }
         }
     }
-    // 2. DPAPI-encrypted local cache (~/.antigravity_tools/oauth-client.json)
-    if let Some((id, sec)) = store::load_oauth_client_cache(root) {
-        let _ = OAUTH_CLIENT_MEM.set((id.clone(), sec.clone()));
+    // 2. DPAPI-encrypted local cache
+    let cached = if want_unified {
+        store::load_unified_oauth_client_cache(root)
+    } else {
+        store::load_oauth_client_cache(root)
+    };
+    if let Some((id, sec)) = cached {
+        let _ = mem_slot.set((id.clone(), sec.clone()));
         return Ok((id, sec));
     }
 
@@ -252,25 +268,43 @@ pub async fn resolve_oauth_client(
         );
     }
 
-    // Gather optional live token hints to pinpoint the exact consumer client pair
+    // Gather optional live token hints ONLY when they match the requested slot (unified vs legacy)
     let live_cred = system::read_live_credentials();
+    let live_matches_slot = live_cred
+        .as_ref()
+        .is_some_and(|c| c.unified == want_unified);
     let effective_id_tok = hint_id_token
         .map(str::to_string)
-        .or_else(|| live_cred.as_ref().and_then(|c| c.id_token.clone()));
+        .or_else(|| {
+            if live_matches_slot {
+                live_cred.as_ref().and_then(|c| c.id_token.clone())
+            } else {
+                None
+            }
+        });
     let effective_rt = hint_refresh_token
         .map(str::to_string)
-        .or_else(|| live_cred.as_ref().map(|c| c.refresh_token.clone()));
+        .or_else(|| {
+            if live_matches_slot {
+                live_cred.as_ref().map(|c| c.refresh_token.clone())
+            } else {
+                None
+            }
+        });
     let aud_hint = effective_id_tok.as_deref().and_then(decode_jwt_aud);
 
-    // Order candidate IDs: aud match first, then index 1 (standard consumer desktop client), then rest
+    // Order candidate IDs:
+    // - Unified slot: aud match first, then index 0 (unified client), then rest
+    // - Legacy slot: aud match first, then index 1 (consumer desktop client), then rest
     let mut ordered_id_indices: Vec<usize> = Vec::new();
     if let Some(ref aud) = aud_hint {
         if let Some(pos) = ids.iter().position(|x| x == aud) {
             ordered_id_indices.push(pos);
         }
     }
-    if ids.len() >= 2 && !ordered_id_indices.contains(&1) {
-        ordered_id_indices.push(1);
+    let preferred_idx = if want_unified { 0 } else { 1 };
+    if preferred_idx < ids.len() && !ordered_id_indices.contains(&preferred_idx) {
+        ordered_id_indices.push(preferred_idx);
     }
     for i in 0..ids.len() {
         if !ordered_id_indices.contains(&i) {
@@ -278,16 +312,15 @@ pub async fn resolve_oauth_client(
         }
     }
 
-    // Build prioritized (id, secret) probe list: aligned indices first, then cross pairs
+    // Build prioritized (id, secret) probe list: exhaust all secret pairings for each preferred ID
+    // before falling back to lower-priority IDs (so unified ID never falls through to legacy ID prematurely).
     let mut pairs: Vec<(String, String)> = Vec::new();
     for &i in &ordered_id_indices {
         if i < secs.len() {
             pairs.push((ids[i].clone(), secs[i].clone()));
         }
-    }
-    for &i in &ordered_id_indices {
         for j in 0..secs.len() {
-            if i != j {
+            if j != i {
                 pairs.push((ids[i].clone(), secs[j].clone()));
             }
         }
@@ -296,8 +329,12 @@ pub async fn resolve_oauth_client(
     let client = build_http_client(15)?;
     for (cand_id, cand_sec) in &pairs {
         if verify_client_pair(&client, cand_id, cand_sec, effective_rt.as_deref()).await {
-            let _ = store::save_oauth_client_cache(root, cand_id, cand_sec);
-            let _ = OAUTH_CLIENT_MEM.set((cand_id.clone(), cand_sec.clone()));
+            if want_unified {
+                let _ = store::save_unified_oauth_client_cache(root, cand_id, cand_sec);
+            } else {
+                let _ = store::save_oauth_client_cache(root, cand_id, cand_sec);
+            }
+            let _ = mem_slot.set((cand_id.clone(), cand_sec.clone()));
             return Ok((cand_id.clone(), cand_sec.clone()));
         }
     }
@@ -308,6 +345,14 @@ pub async fn resolve_oauth_client(
     }
 
     Err("无法从本机 Antigravity 安装目录定位有效的 OAuth 客户端配置".to_string())
+}
+
+pub async fn resolve_oauth_client(
+    root: &Path,
+    hint_id_token: Option<&str>,
+    hint_refresh_token: Option<&str>,
+) -> Result<(String, String), String> {
+    resolve_oauth_client_for_key(root, None, hint_id_token, hint_refresh_token).await
 }
 
 pub fn hub_user_agent() -> String {
@@ -386,6 +431,7 @@ impl UserInfo {
 pub fn get_auth_url(client_id: &str, redirect_uri: &str, state: &str) -> Result<String, String> {
     let scopes = [
         "openid",
+        "https://www.googleapis.com/auth/aicode",
         "https://www.googleapis.com/auth/cloud-platform",
         "https://www.googleapis.com/auth/userinfo.email",
         "https://www.googleapis.com/auth/userinfo.profile",
@@ -440,17 +486,15 @@ pub async fn exchange_code(
     }
 }
 
-pub async fn refresh_access_token(
-    root: &Path,
+async fn send_token_refresh(
+    client_id: &str,
+    client_secret: &str,
     refresh_token: &str,
-    hint_id_token: Option<&str>,
-) -> Result<TokenResponse, String> {
-    let (client_id, client_secret) =
-        resolve_oauth_client(root, hint_id_token, Some(refresh_token)).await?;
-    let client = shared_http_client()?;
+) -> Result<TokenResponse, (String, bool)> {
+    let client = shared_http_client().map_err(|e| (e, false))?;
     let params = [
-        ("client_id", client_id.as_str()),
-        ("client_secret", client_secret.as_str()),
+        ("client_id", client_id),
+        ("client_secret", client_secret),
         ("refresh_token", refresh_token),
         ("grant_type", "refresh_token"),
     ];
@@ -464,21 +508,64 @@ pub async fn refresh_access_token(
             .form(&params)
             .send()
             .await
-            .map_err(|e| format!("Token refresh network error: {e}"))?;
+            .map_err(|e| (format!("Token refresh network error: {e}"), false))?;
         if resp.status().is_success() {
             return resp
                 .json::<TokenResponse>()
                 .await
-                .map_err(|e| format!("Token refresh parse error: {e}"));
+                .map_err(|e| (format!("Token refresh parse error: {e}"), false));
         }
         let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
+        if body.contains("unauthorized_client") || body.contains("invalid_client") {
+            return Err((format!("Token refresh HTTP {status}: {body}"), true));
+        }
         if attempt == 0 && body.contains("invalid_grant") {
             continue;
         }
-        return Err(format!("Token refresh HTTP {status}: {body}"));
+        return Err((format!("Token refresh HTTP {status}: {body}"), false));
     }
-    Err("Token refresh failed".to_string())
+    Err(("Token refresh failed".to_string(), false))
+}
+
+pub async fn refresh_access_token_with_key(
+    root: &Path,
+    refresh_token: &str,
+    hint_id_token: Option<&str>,
+    client_key: Option<&str>,
+) -> Result<(TokenResponse, Option<String>), String> {
+    let primary_is_unified = client_key == Some(OAUTH_CLIENT_KEY_UNIFIED);
+    let primary_key = if primary_is_unified {
+        Some(OAUTH_CLIENT_KEY_UNIFIED)
+    } else {
+        None
+    };
+    let (client_id, client_secret) =
+        resolve_oauth_client_for_key(root, primary_key, hint_id_token, Some(refresh_token)).await?;
+
+    match send_token_refresh(&client_id, &client_secret, refresh_token).await {
+        Ok(resp) => Ok((resp, primary_key.map(str::to_string))),
+        Err((err_msg, true)) => {
+            // Client mismatch (e.g. unified vs legacy refresh_token) -> auto-retry alternate slot!
+            let alt_key = if primary_is_unified {
+                None
+            } else {
+                Some(OAUTH_CLIENT_KEY_UNIFIED)
+            };
+            if let Ok((alt_id, alt_sec)) =
+                resolve_oauth_client_for_key(root, alt_key, hint_id_token, Some(refresh_token))
+                    .await
+            {
+                if alt_id != client_id {
+                    if let Ok(resp) = send_token_refresh(&alt_id, &alt_sec, refresh_token).await {
+                        return Ok((resp, alt_key.map(str::to_string)));
+                    }
+                }
+            }
+            Err(err_msg)
+        }
+        Err((err_msg, false)) => Err(err_msg),
+    }
 }
 
 pub async fn get_user_info(access_token: &str) -> Result<UserInfo, String> {
@@ -505,8 +592,13 @@ pub async fn ensure_fresh_token(root: &Path, current: &TokenData) -> Result<Toke
     {
         return Ok(current.clone());
     }
-    let resp =
-        refresh_access_token(root, &current.refresh_token, current.id_token.as_deref()).await?;
+    let (resp, resolved_key) = refresh_access_token_with_key(
+        root,
+        &current.refresh_token,
+        current.id_token.as_deref(),
+        current.oauth_client_key.as_deref(),
+    )
+    .await?;
     let mut next = TokenData::new(
         resp.access_token,
         current.refresh_token.clone(),
@@ -516,7 +608,16 @@ pub async fn ensure_fresh_token(root: &Path, current: &TokenData) -> Result<Toke
         current.is_gcp_tos,
         resp.id_token.or_else(|| current.id_token.clone()),
     );
-    next.oauth_client_key = current.oauth_client_key.clone();
+    next.oauth_client_key = match resolved_key {
+        Some(k) => Some(k),
+        None => {
+            if current.oauth_client_key.as_deref() == Some(OAUTH_CLIENT_KEY_UNIFIED) {
+                None
+            } else {
+                current.oauth_client_key.clone()
+            }
+        }
+    };
     Ok(next)
 }
 

@@ -7,11 +7,22 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+const LEGACY_KEYRING_TARGET: &str = "gemini:antigravity";
+const LEGACY_KEYRING_USER: &str = "antigravity";
+const UNIFIED_KEYRING_TARGET: &str = "gemini:antigravity-unified";
+const UNIFIED_KEYRING_USER: &str = "antigravity-unified";
+
 #[derive(Debug, Clone)]
 pub struct LiveCredential {
     pub access_token: String,
     pub refresh_token: String,
     pub id_token: Option<String>,
+    pub id_token_email: Option<String>,
+    pub unified: bool,
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -33,6 +44,12 @@ struct KeyringPayload {
     auth_method: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     id_token: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    unified: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    id_token_email: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    writer_id: Option<String>,
 }
 
 fn parse_keyring_json(raw: &str) -> Option<LiveCredential> {
@@ -49,6 +66,11 @@ fn parse_keyring_json(raw: &str) -> Option<LiveCredential> {
         access_token: parsed.token.access_token.trim().to_string(),
         refresh_token: rt,
         id_token: parsed.id_token.filter(|s| !s.trim().is_empty()),
+        id_token_email: parsed
+            .id_token_email
+            .map(|s| s.trim().to_string())
+            .filter(|s| s.contains('@')),
+        unified: parsed.unified,
     })
 }
 
@@ -65,7 +87,32 @@ pub fn decode_jwt_email(id_token: &str) -> Option<String> {
         .filter(|s| s.contains('@'))
 }
 
-pub fn format_keyring_payload(token: &TokenData) -> Result<String, String> {
+pub fn resolve_live_email(live: &LiveCredential) -> Option<String> {
+    live.id_token_email
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| s.contains('@'))
+        .map(str::to_string)
+        .or_else(|| live.id_token.as_deref().and_then(decode_jwt_email))
+}
+
+pub fn format_keyring_payload(
+    token: &TokenData,
+    email: Option<&str>,
+    unified: bool,
+) -> Result<String, String> {
+    let resolved_email = email
+        .map(str::trim)
+        .filter(|s| s.contains('@'))
+        .map(str::to_string)
+        .or_else(|| {
+            token
+                .email
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| s.contains('@'))
+                .map(str::to_string)
+        });
     let payload = KeyringPayload {
         token: KeyringTokenDetails {
             access_token: token.access_token.clone(),
@@ -74,20 +121,27 @@ pub fn format_keyring_payload(token: &TokenData) -> Result<String, String> {
             expiry: format_rfc3339_utc(token.expiry_timestamp),
         },
         auth_method: "consumer".to_string(),
-        id_token: token.id_token.clone(),
+        id_token: if unified { None } else { token.id_token.clone() },
+        unified,
+        id_token_email: if unified { resolved_email } else { None },
+        writer_id: if unified {
+            Some(uuid::Uuid::new_v4().to_string())
+        } else {
+            None
+        },
     };
     serde_json::to_string(&payload).map_err(|e| format!("Serialize credential payload failed: {e}"))
 }
 
 #[cfg(windows)]
-pub fn read_system_keyring() -> Option<LiveCredential> {
+fn read_windows_keyring_target(target_name: &str) -> Option<LiveCredential> {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Security::Credentials::{
         CredFree, CredReadW, CREDENTIALW, CRED_TYPE_GENERIC,
     };
 
-    let target: Vec<u16> = OsStr::new("gemini:antigravity")
+    let target: Vec<u16> = OsStr::new(target_name)
         .encode_wide()
         .chain(Some(0))
         .collect();
@@ -111,8 +165,13 @@ pub fn read_system_keyring() -> Option<LiveCredential> {
 }
 
 #[cfg(not(windows))]
-pub fn read_system_keyring() -> Option<LiveCredential> {
+fn read_windows_keyring_target(_target_name: &str) -> Option<LiveCredential> {
     None
+}
+
+pub fn unified_session_flag_path() -> Option<PathBuf> {
+    let home = home_dir().ok()?;
+    Some(home.join(".gemini").join("antigravity-unified-session"))
 }
 
 pub fn cli_session_path() -> Option<PathBuf> {
@@ -125,22 +184,71 @@ pub fn cli_session_path() -> Option<PathBuf> {
     }
 }
 
-pub fn read_live_credentials() -> Option<LiveCredential> {
-    if let Some(c) = read_system_keyring() {
+pub fn cli_unified_session_path() -> Option<PathBuf> {
+    let home = home_dir().ok()?;
+    let dir = home.join(".gemini").join("antigravity-cli");
+    if dir.is_dir() {
+        Some(dir.join("antigravity-unified-oauth-token"))
+    } else {
+        None
+    }
+}
+
+fn read_token_file(path: &Path) -> Option<LiveCredential> {
+    let raw = fs::read_to_string(path).ok()?;
+    parse_keyring_json(&raw)
+}
+
+fn read_unified_live_credential() -> Option<LiveCredential> {
+    if let Some(mut c) = read_windows_keyring_target(UNIFIED_KEYRING_TARGET) {
+        c.unified = true;
+        return Some(c);
+    }
+    if let Some(p) = cli_unified_session_path() {
+        if let Some(mut c) = read_token_file(&p) {
+            c.unified = true;
+            return Some(c);
+        }
+    }
+    None
+}
+
+fn read_legacy_live_credential() -> Option<LiveCredential> {
+    if let Some(c) = read_windows_keyring_target(LEGACY_KEYRING_TARGET) {
         return Some(c);
     }
     if let Some(p) = cli_session_path() {
-        if let Ok(raw) = fs::read_to_string(&p) {
-            if let Some(c) = parse_keyring_json(&raw) {
-                return Some(c);
-            }
+        if let Some(c) = read_token_file(&p) {
+            return Some(c);
+        }
+    }
+    None
+}
+
+pub fn read_live_credentials() -> Option<LiveCredential> {
+    let unified_active = unified_session_flag_path().is_some_and(|p| p.exists());
+    if unified_active {
+        if let Some(c) = read_unified_live_credential() {
+            return Some(c);
+        }
+    }
+    if let Some(c) = read_legacy_live_credential() {
+        return Some(c);
+    }
+    if !unified_active {
+        if let Some(c) = read_unified_live_credential() {
+            return Some(c);
         }
     }
     None
 }
 
 #[cfg(windows)]
-fn write_windows_keyring(payload_json: &str) -> Result<(), String> {
+fn write_windows_keyring_target(
+    target_name: &str,
+    user_name: &str,
+    payload_json: &str,
+) -> Result<(), String> {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Foundation::FILETIME;
@@ -148,11 +256,11 @@ fn write_windows_keyring(payload_json: &str) -> Result<(), String> {
         CredDeleteW, CredWriteW, CREDENTIALW, CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC,
     };
 
-    let target: Vec<u16> = OsStr::new("gemini:antigravity")
+    let target: Vec<u16> = OsStr::new(target_name)
         .encode_wide()
         .chain(Some(0))
         .collect();
-    let user: Vec<u16> = OsStr::new("antigravity")
+    let user: Vec<u16> = OsStr::new(user_name)
         .encode_wide()
         .chain(Some(0))
         .collect();
@@ -178,13 +286,31 @@ fn write_windows_keyring(payload_json: &str) -> Result<(), String> {
         let _ = CredDeleteW(target.as_ptr(), CRED_TYPE_GENERIC, 0);
         if CredWriteW(&cred, 0) == 0 {
             return Err(format!(
-                "CredWriteW failed: {}",
+                "CredWriteW({target_name}) failed: {}",
                 std::io::Error::last_os_error()
             ));
         }
     }
     Ok(())
 }
+
+#[cfg(windows)]
+fn delete_windows_keyring_target(target_name: &str) {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Security::Credentials::{CredDeleteW, CRED_TYPE_GENERIC};
+
+    let target: Vec<u16> = OsStr::new(target_name)
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+    unsafe {
+        let _ = CredDeleteW(target.as_ptr(), CRED_TYPE_GENERIC, 0);
+    }
+}
+
+#[cfg(not(windows))]
+fn delete_windows_keyring_target(_target_name: &str) {}
 
 fn candidate_vscdb_paths() -> Vec<PathBuf> {
     let mut out = Vec::new();
@@ -301,13 +427,40 @@ pub fn recover_zero_filled_pbtxt() {
 }
 
 pub fn write_credentials(account: &Account, sync_vscdb: bool) -> Result<(), String> {
-    let payload_json = format_keyring_payload(&account.token)?;
-    #[cfg(windows)]
-    write_windows_keyring(&payload_json)?;
+    let is_unified = account.token.oauth_client_key.as_deref() == Some("unified");
+    let payload_json = format_keyring_payload(&account.token, Some(&account.email), is_unified)?;
 
-    if let Some(cli_path) = cli_session_path() {
-        write_atomic(&cli_path, payload_json.as_bytes())?;
+    if is_unified {
+        #[cfg(windows)]
+        write_windows_keyring_target(UNIFIED_KEYRING_TARGET, UNIFIED_KEYRING_USER, &payload_json)?;
+        delete_windows_keyring_target(LEGACY_KEYRING_TARGET);
+
+        if let Some(flag_path) = unified_session_flag_path() {
+            let _ = write_atomic(&flag_path, b"");
+        }
+        if let Some(uni_cli_path) = cli_unified_session_path() {
+            write_atomic(&uni_cli_path, payload_json.as_bytes())?;
+        }
+        if let Some(legacy_cli_path) = cli_session_path() {
+            let _ = fs::remove_file(legacy_cli_path);
+        }
+    } else {
+        #[cfg(windows)]
+        write_windows_keyring_target(LEGACY_KEYRING_TARGET, LEGACY_KEYRING_USER, &payload_json)?;
+        // Clear the unified slot & flag so Antigravity 2.0 / agy CLI slottedTokenStorage
+        // actively loads the legacy slot instead of staying pinned to an older unified session.
+        delete_windows_keyring_target(UNIFIED_KEYRING_TARGET);
+        if let Some(flag_path) = unified_session_flag_path() {
+            let _ = fs::remove_file(flag_path);
+        }
+        if let Some(uni_cli_path) = cli_unified_session_path() {
+            let _ = fs::remove_file(uni_cli_path);
+        }
+        if let Some(cli_path) = cli_session_path() {
+            write_atomic(&cli_path, payload_json.as_bytes())?;
+        }
     }
+
     if sync_vscdb {
         for db_path in candidate_vscdb_paths() {
             let _ = inject_vscdb(&db_path, account);
@@ -700,5 +853,42 @@ pub fn start_antigravity_detached(exe_path: &Path) -> Result<(), String> {
             return Err("Failed to relaunch Antigravity".to_string());
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_unified_payload_extracts_id_token_email() {
+        let raw = r#"{"token":{"access_token":"at_123","token_type":"Bearer","refresh_token":"rt_456","expiry":"2026-12-13T17:43:13+08:00"},"auth_method":"consumer","unified":true,"id_token_email":"alice@example.com","writer_id":"abc"}"#;
+        let cred = parse_keyring_json(raw).expect("should parse unified payload");
+        assert!(cred.unified);
+        assert_eq!(cred.refresh_token, "rt_456");
+        assert_eq!(resolve_live_email(&cred).as_deref(), Some("alice@example.com"));
+    }
+
+    #[test]
+    fn format_legacy_vs_unified_payload_shape() {
+        let tok = TokenData::new(
+            "at_1".to_string(),
+            "rt_1".to_string(),
+            3600,
+            Some("bob@example.com".to_string()),
+            None,
+            false,
+            Some("hdr.eyJlbWFpbCI6ImJvYkBleGFtcGxlLmNvbSJ9.sig".to_string()),
+        );
+        let legacy_json = format_keyring_payload(&tok, Some("bob@example.com"), false).unwrap();
+        assert!(!legacy_json.contains("\"unified\""));
+        assert!(!legacy_json.contains("\"id_token_email\""));
+        assert!(legacy_json.contains("\"id_token\""));
+
+        let unified_json = format_keyring_payload(&tok, Some("bob@example.com"), true).unwrap();
+        assert!(unified_json.contains("\"unified\":true"));
+        assert!(unified_json.contains("\"id_token_email\":\"bob@example.com\""));
+        assert!(unified_json.contains("\"writer_id\""));
+        assert!(!unified_json.contains("\"id_token\":"));
     }
 }
