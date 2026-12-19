@@ -1231,18 +1231,18 @@ async function runTests() {
       });
       const stats = await handlers.get('telemetry:get-activity-stats')(TRUSTED_EVENT);
       assert.strictEqual(stats.allTime.models['Gemini 4 Helium'], undefined);
-      assert.strictEqual(stats.allTime.models['Gemini Neon'], undefined);
-      assert.strictEqual(stats.allTime.models['Gemini Hydrogen'], undefined);
+      assert.strictEqual(stats.allTime.models['Gemini 4 Neon'], undefined);
+      assert.strictEqual(stats.allTime.models['Gemini 4 Hydrogen'], undefined);
       assert.deepStrictEqual(
         JSON.parse(JSON.stringify(stats.allTime.models['Gemini Helium'])),
         { in: 340, cache: 760, out: 60, total: 1160, steps: 4 }
       );
       assert.deepStrictEqual(
-        JSON.parse(JSON.stringify(stats.allTime.models['Gemini 4 Neon'])),
+        JSON.parse(JSON.stringify(stats.allTime.models['Gemini Neon'])),
         { in: 150, cache: 300, out: 25, total: 475, steps: 2 }
       );
       assert.deepStrictEqual(
-        JSON.parse(JSON.stringify(stats.allTime.models['Gemini 4 Hydrogen'])),
+        JSON.parse(JSON.stringify(stats.allTime.models['Gemini Hydrogen'])),
         { in: 150, cache: 400, out: 25, total: 575, steps: 2 }
       );
 
@@ -1266,13 +1266,18 @@ async function runTests() {
       assert.strictEqual(cliCtx.normalizeModelName('', 'gemini-4-helium'), 'Gemini Helium');
       assert.strictEqual(cliCtx.normalizeModelName('Orchestrator (Helium)', ''), 'Gemini Helium');
       assert.strictEqual(cliCtx.normalizeModelSlug('gemini-4-helium'), 'Gemini Helium');
-      assert.strictEqual(cliCtx.normalizeModelName('Gemini Neon (XHigh)', 'gemini-4-neon'), 'Gemini 4 Neon');
-      assert.strictEqual(cliCtx.normalizeModelName('', 'gemini-4-neon'), 'Gemini 4 Neon');
-      assert.strictEqual(cliCtx.normalizeModelSlug('gemini-neon-xhigh'), 'Gemini 4 Neon');
-      assert.strictEqual(cliCtx.normalizeModelName('Gemini Hydrogen (High)', 'gemini-4-hydrogen-tiered-high'), 'Gemini 4 Hydrogen');
-      assert.strictEqual(cliCtx.normalizeModelName('', 'gemini-4-hydrogen-tiered-high'), 'Gemini 4 Hydrogen');
-      assert.strictEqual(cliCtx.normalizeModelName('Gemini Argon (High)', ''), 'Gemini 4 Argon');
-      assert.strictEqual(cliCtx.normalizeModelName('Gemini Carbon (High)', ''), 'Gemini 4 Carbon');
+      assert.strictEqual(cliCtx.normalizeModelName('Gemini 4 Neon (XHigh)', 'gemini-4-neon'), 'Gemini Neon');
+      assert.strictEqual(cliCtx.normalizeModelName('', 'gemini-4-neon'), 'Gemini Neon');
+      assert.strictEqual(cliCtx.normalizeModelSlug('gemini-neon-xhigh'), 'Gemini Neon');
+      assert.strictEqual(cliCtx.normalizeModelName('Gemini 4 Hydrogen (High)', 'gemini-4-hydrogen-tiered-high'), 'Gemini Hydrogen');
+      assert.strictEqual(cliCtx.normalizeModelName('', 'gemini-4-hydrogen-tiered-high'), 'Gemini Hydrogen');
+      assert.strictEqual(cliCtx.normalizeModelName('Gemini 4 Hydrogen (Orchestrator)', ''), 'Gemini Hydrogen (Orchestrator)');
+      assert.strictEqual(cliCtx.normalizeModelName('Gemini 4 Argon (High)', ''), 'Gemini Argon');
+      assert.strictEqual(cliCtx.normalizeModelSlug('gemini-pro-orchestrator-g1-pro'), 'Gemini Argon');
+      assert.strictEqual(cliCtx.normalizeModelName('Gemini 4 Carbon (High)', ''), 'Gemini Carbon');
+      assert.strictEqual(cliCtx.normalizeModelName('', 'gemini-4-oxygen'), 'Gemini Oxygen');
+      assert.strictEqual(cliCtx.normalizeModelName('Gemini 3.8 Flash (High)', ''), 'Gemini 3.8 Flash');
+      assert.strictEqual(cliCtx.normalizeModelName('Gemini 4 Pro (High)', ''), 'Gemini 4 Pro');
     } finally {
       removeDirSafe(tmpHome);
     }

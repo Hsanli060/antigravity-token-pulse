@@ -40,11 +40,9 @@ function stripModelParenSuffixes(raw) {
 function canonicalizeModelName(name) {
   const s = String(name || '').trim();
   if (!s) return '';
-  if (/^Gemini\s+(?:4\s+)?Helium$/i.test(s)) return 'Gemini Helium';
-  if (/^Gemini\s+(?:4\s+)?Neon$/i.test(s)) return 'Gemini 4 Neon';
-  if (/^Gemini\s+(?:4\s+)?Hydrogen$/i.test(s)) return 'Gemini 4 Hydrogen';
-  if (/^Gemini\s+(?:4\s+)?Argon$/i.test(s)) return 'Gemini 4 Argon';
-  if (/^Gemini\s+(?:4\s+)?Carbon$/i.test(s)) return 'Gemini 4 Carbon';
+  if (/^Gemini\s+4\s+(?!(?:Pro|Flash|Ultra|Nano|Lite|Mini|Max|Thinking|Fast|Preview|Experimental)\b)([A-Za-z]+(?:\s+\(Orchestrator\))?)$/i.test(s)) {
+    return 'Gemini ' + s.replace(/^Gemini\s+4\s+/i, '');
+  }
   return s;
 }
 
@@ -54,7 +52,7 @@ function normalizeModelSlug(raw) {
   s = s.replace(/^(?:[a-z0-9._-]+\/)+/i, '');
   s = s.replace(/@.*$/, '').trim();
   if (!s || isHexOrUuid(s)) return '';
-  if (/^gemini-pro-orchestrator-g1-pro$/i.test(s)) return 'Gemini 4 Argon';
+  if (/^gemini-pro-orchestrator-g1-pro$/i.test(s)) return 'Gemini Argon';
   let prev;
   do {
     prev = s;
@@ -87,7 +85,7 @@ function normalizeModelName(rawDisplay, rawInternal) {
     }
     name = name.replace(/^(?:[a-z0-9._-]+\/)+/i, '').replace(/@[^\s()]*$/, '').trim();
     if (/^Orchestrator\s*\(([^)]+)\)$/i.test(name)) {
-      name = 'Gemini 4 ' + name.match(/^Orchestrator\s*\(([^)]+)\)$/i)[1].trim();
+      name = 'Gemini ' + name.match(/^Orchestrator\s*\(([^)]+)\)$/i)[1].trim();
     }
     if (name && !isHexOrUuid(name)) return canonicalizeModelName(name);
   }
